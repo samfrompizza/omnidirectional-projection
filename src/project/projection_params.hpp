@@ -21,8 +21,8 @@ struct ProjectionParams {
 
 // Intrinsics of the two fisheye halves as they appear in the decoded frame.
 struct LensRig {
-  insta360_geometry::LensParams front;
-  insta360_geometry::LensParams rear;
+  insta360_geometry::LensParams front{480.0, 480.0, 480.0, 480.0};
+  insta360_geometry::LensParams rear{480.0, 480.0, 480.0, 480.0};
   int half_width = 960;
   int half_height = 960;
 };
