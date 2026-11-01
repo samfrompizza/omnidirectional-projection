@@ -24,6 +24,7 @@ pkg_check_modules(LIBVA REQUIRED libva)
 
 add_library(omni_core STATIC
   src/core/log.cpp
+  src/core/frame_pool.cpp
 )
 target_include_directories(omni_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 

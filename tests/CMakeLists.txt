@@ -7,6 +7,8 @@ function(omni_add_test name)
 endfunction()
 
 omni_add_test(test_log)
+omni_add_test(test_frame_pool)
+omni_add_test(test_ring_buffer)
 
 foreach(geom_test test_equidistant_model test_fisheye_camera
                    test_equirectangular_camera test_erp_convention
