@@ -1,0 +1,87 @@
+# Omnidirectional Projection
+
+Standalone C++ application that reads the live dual-fisheye stream from an
+Insta360 camera and renders it in a chosen projection with interactive
+control. Replaces the ROS2 stack for the latency-critical part of the
+pipeline.
+
+## Requirements
+
+- Ubuntu 22.04, g++ 11, CMake 3.22
+- OpenCV 4.5, Eigen 3.4, yaml-cpp 0.7, GLEW 2.2, GLFW 3.3
+- FFmpeg development libraries (libavcodec, libavformat, libavutil, libswscale)
+- libva (VAAPI) for hardware decoding
+- Insta360 CameraSDK 2.1.8 (vendored in `3rdparty/insta360_sdk`)
+
+Install the missing system packages:
+
+```bash
+sudo apt install -y libglfw3-dev libglew-dev libopencv-dev libeigen3-dev \
+  libyaml-cpp-dev libavcodec-dev libavformat-dev libavutil-dev \
+  libswscale-dev libva-dev
+```
+
+## Build
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build
+```
+
+## Run
+
+```bash
+# Live camera stream (default when config has an empty source.file):
+./build/omnidirectional_projection --config config/default.yaml
+# Replay a recorded file instead of the camera:
+./build/omnidirectional_projection --config config/default.yaml --source /path/to/video.mp4
+# Also write a log file:
+./build/omnidirectional_projection --config config/default.yaml --log run.log
+```
+
+`--source` accepts either the literal `camera` (force camera) or a path to a
+video file. The source is otherwise taken from `source.file` in the config.
+
+## Camera setup
+
+The camera must have a micro-SD card inserted, be in dual-lens mode, and have
+its USB mode set to Android. A udev rule must create `/dev/insta`:
+
+```
+SUBSYSTEM=="usb", ATTR{idVendor}=="2e1a", MODE="0777", SYMLINK+="insta"
+```
+
+The Insta360 SDK library is not on the default linker path; run with it
+explicitly when using the camera source:
+
+```bash
+LD_LIBRARY_PATH=3rdparty/insta360_sdk/lib ./build/omnidirectional_projection --config config/default.yaml
+```
+
+Supported live resolutions (all 30 FPS): `3840x1920`, `2560x1280`,
+`2240x1120`, `1920x960`. When verifying timing on real hardware, confirm the
+SDK's `OnVideoData` timestamp unit (assumed nanoseconds) against the source.
+
+
+## Manual checklist
+
+- [ ] Camera connected, press `Start`, raw fisheye is visible.
+- [ ] Switch the view to ERP, the image is stitched with no visible seam.
+- [ ] Move the pitch slider, the pole moves and the image rebuilds without
+      freezing.
+- [ ] Select 3840x1920, the Stats panel shows growth in `project` and `total`.
+- [ ] Disconnect the camera mid-run, a banner appears and the application
+      stays alive.
+
+## Layout
+
+```
+src/core/      Frame, FramePool, RingBuffer, StageTimer, logging
+src/geometry/  fisheye and equirectangular camera models
+src/source/    IFrameSource: camera (SDK) and file (FFmpeg)
+src/decode/    IDecoder: VAAPI with software fallback
+src/project/   map builder, distortion map, CPU ERP projector
+src/app/       config, pipeline, main
+src/ui/        GLFW + ImGui application
+```
