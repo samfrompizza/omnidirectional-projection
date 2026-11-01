@@ -16,6 +16,10 @@ class FileSource : public IFrameSource {
   FileSource() = default;
   ~FileSource() override;
 
+  // Owns a raw AVFormatContext*, so copying would double-close it.
+  FileSource(const FileSource&) = delete;
+  FileSource& operator=(const FileSource&) = delete;
+
   bool start(const SourceConfig& config) override;
   void stop() override;
   bool pollEncoded(EncodedPacket& out) override;

@@ -1,7 +1,5 @@
 #include "source/file_source.hpp"
 
-#include <cstring>
-
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -76,27 +74,30 @@ bool FileSource::pollEncoded(EncodedPacket& out) {
     return false;
   }
 
-  const int result = av_read_frame(format_, packet);
-  if (result < 0) {
-    av_packet_free(&packet);
-    eof_ = true;
-    return false;
-  }
+  // Drain non-video packets so a false return always means "no more video".
+  for (;;) {
+    const int result = av_read_frame(format_, packet);
+    if (result < 0) {
+      av_packet_free(&packet);
+      eof_ = true;
+      return false;
+    }
 
-  if (packet->stream_index != stream_index_) {
-    av_packet_free(&packet);
-    return false;
-  }
+    if (packet->stream_index != stream_index_) {
+      av_packet_unref(packet);
+      continue;
+    }
 
-  out.data.assign(packet->data, packet->data + packet->size);
-  out.ts_ns = packet->pts >= 0
-                  ? av_rescale_q(packet->pts,
-                                 format_->streams[stream_index_]->time_base,
-                                 AVRational{1, 1000000000})
-                  : 0;
-  out.keyframe = (packet->flags & AV_PKT_FLAG_KEY) != 0;
-  av_packet_free(&packet);
-  return true;
+    out.data.assign(packet->data, packet->data + packet->size);
+    out.ts_ns = packet->pts >= 0
+                    ? av_rescale_q(packet->pts,
+                                   format_->streams[stream_index_]->time_base,
+                                   AVRational{1, 1000000000})
+                    : 0;
+    out.keyframe = (packet->flags & AV_PKT_FLAG_KEY) != 0;
+    av_packet_free(&packet);
+    return true;
+  }
 }
 
 SourceInfo FileSource::info() const { return info_; }
