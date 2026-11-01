@@ -37,6 +37,12 @@ add_library(omni_geometry STATIC
 target_include_directories(omni_geometry PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(omni_geometry PUBLIC Eigen3::Eigen ${OpenCV_LIBS})
 
+add_library(omni_project STATIC
+  src/project/map_builder.cpp
+)
+target_include_directories(omni_project PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(omni_project PUBLIC omni_geometry ${OpenCV_LIBS})
+
 add_library(omni_source STATIC
   src/source/file_source.cpp
 )

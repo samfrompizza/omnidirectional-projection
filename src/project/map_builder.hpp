@@ -1,0 +1,30 @@
+#pragma once
+
+#include <opencv2/core.hpp>
+
+#include "project/projection_params.hpp"
+
+namespace omni {
+
+// Precomputed remap tables for one projection configuration. Rebuilding is
+// only needed when the parameters change; per-frame work is a plain remap.
+struct ProjectionMaps {
+  cv::Mat front_x;
+  cv::Mat front_y;
+  cv::Mat rear_x;
+  cv::Mat rear_y;
+  cv::Mat weight;  // 1.0 = front lens, 0.0 = rear lens
+  int out_width = 0;
+  int out_height = 0;
+};
+
+class MapBuilder {
+ public:
+  static ProjectionMaps build(const ProjectionParams& params,
+                              const LensRig& rig);
+
+  static bool same_params(const ProjectionParams& a,
+                          const ProjectionParams& b);
+};
+
+}  // namespace omni

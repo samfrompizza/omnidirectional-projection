@@ -26,3 +26,7 @@ add_test(NAME test_file_source COMMAND test_file_source)
 add_executable(test_ffmpeg_decoder test_ffmpeg_decoder.cpp)
 target_link_libraries(test_ffmpeg_decoder PRIVATE omni_decode omni_source GTest::gtest GTest::gtest_main)
 add_test(NAME test_ffmpeg_decoder COMMAND test_ffmpeg_decoder)
+
+add_executable(test_map_builder test_map_builder.cpp)
+target_link_libraries(test_map_builder PRIVATE omni_project GTest::gtest GTest::gtest_main)
+add_test(NAME test_map_builder COMMAND test_map_builder)
