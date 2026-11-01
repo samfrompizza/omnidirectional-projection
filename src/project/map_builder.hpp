@@ -23,6 +23,10 @@ class MapBuilder {
   static ProjectionMaps build(const ProjectionParams& params,
                               const LensRig& rig);
 
+  // Compares only ProjectionParams fields. The remap tables ALSO depend on
+  // LensRig intrinsics (front/rear fx,fy,cx,cy), which this does not cover.
+  // Callers that cache maps must additionally track rig changes (e.g. compare
+  // the rig, or bump a generation counter on set_rig).
   static bool same_params(const ProjectionParams& a,
                           const ProjectionParams& b);
 };
