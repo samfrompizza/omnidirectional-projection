@@ -195,8 +195,11 @@ These are the numbers behind the "resolution × latency" table and the answer to
 
 ### 4.1 Coordinate conventions
 
-- **Body frame:** +X along the front lens axis, +Y right, +Z up, right-handed.
-  Matches `insta360_geometry`.
+- **Body frame:** +X along the front lens axis, +Y left, +Z down. This is the
+  convention used by the ported `insta360_geometry` code (`ray_body = (erp.z,
+  -erp.x, -erp.y)` in `EquirectangularCamera`, `opticalToBody = (r.z, -r.x,
+  -r.y)` in `FisheyeCamera`) and by every downstream consumer (`MapBuilder`,
+  `ErpProjector`).
 - **ERP image:** `lon = (x/W)*2π − π`, `lat = (y/H)*π − π/2`;
   `ray = (cos(lat)sin(lon), sin(lat), cos(lat)cos(lon))`; +Z_erp is the image
   center and equals body +X.
