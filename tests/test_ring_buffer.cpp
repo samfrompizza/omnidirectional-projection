@@ -64,10 +64,18 @@ TEST(RingBuffer, ConcurrentProducerConsumerNeverDuplicatesOrReorders) {
   });
 
   uint64_t value = 0;
-  while (true) {
+  for (;;) {
     if (buffer.pop(value)) {
       received.push_back(value);
-    } else if (producer_done.load(std::memory_order_acquire)) {
+      continue;
+    }
+    // "done" means no future pushes; drain anything pushed before the flag
+    // was set, then break only when a post-done pop is also empty.
+    if (producer_done.load(std::memory_order_acquire)) {
+      if (buffer.pop(value)) {
+        received.push_back(value);
+        continue;
+      }
       break;
     }
   }
