@@ -74,5 +74,29 @@ add_library(omni_app STATIC
 target_include_directories(omni_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(omni_app PUBLIC omni_project omni_source omni_decode yaml-cpp)
 
+find_package(glfw3 3.3 REQUIRED)
+find_package(OpenGL REQUIRED)
+
+set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/imgui)
+add_library(imgui STATIC
+  ${IMGUI_DIR}/imgui.cpp
+  ${IMGUI_DIR}/imgui_draw.cpp
+  ${IMGUI_DIR}/imgui_tables.cpp
+  ${IMGUI_DIR}/imgui_widgets.cpp
+  ${IMGUI_DIR}/backends/imgui_impl_glfw.cpp
+  ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
+)
+target_include_directories(imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+target_link_libraries(imgui PUBLIC glfw OpenGL::GL)
+
+add_library(omni_ui STATIC
+  src/ui/app.cpp
+  src/ui/view_panel.cpp
+)
+target_link_libraries(omni_ui PUBLIC omni_app imgui glfw OpenGL::GL)
+
+add_executable(omnidirectional_projection src/app/main.cpp)
+target_link_libraries(omnidirectional_projection PRIVATE omni_ui)
+
 enable_testing()
 add_subdirectory(tests)

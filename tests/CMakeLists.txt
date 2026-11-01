@@ -46,3 +46,6 @@ add_test(NAME test_config COMMAND test_config)
 add_executable(test_pipeline test_pipeline.cpp)
 target_link_libraries(test_pipeline PRIVATE omni_app omni_decode omni_source omni_project GTest::gtest GTest::gtest_main)
 add_test(NAME test_pipeline COMMAND test_pipeline)
+
+omni_add_test(test_view_panel)
+target_link_libraries(test_view_panel PRIVATE omni_ui)

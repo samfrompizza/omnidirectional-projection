@@ -1,0 +1,28 @@
+#ifndef OMNI_UI_VIEW_PANEL_HPP_
+#define OMNI_UI_VIEW_PANEL_HPP_
+
+#include <GL/gl.h>
+
+namespace ui {
+
+enum class ViewMode { Raw = 0, Erp = 1, DynamicErp = 2, Distortion = 3 };
+
+constexpr int kViewModeCount = 4;
+
+const char* view_mode_name(ViewMode mode);
+
+class ViewPanel {
+ public:
+  ViewMode mode() const { return mode_; }
+  void set_mode(ViewMode mode) { mode_ = mode; }
+
+  // Draws the texture into the remaining window area, letterboxed.
+  void draw(GLuint texture, int tex_width, int tex_height, float zoom);
+
+ private:
+  ViewMode mode_ = ViewMode::Erp;
+};
+
+}  // namespace ui
+
+#endif  // OMNI_UI_VIEW_PANEL_HPP_
