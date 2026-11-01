@@ -1,0 +1,142 @@
+#include <gtest/gtest.h>
+
+#include <cstdio>
+#include <fstream>
+#include <string>
+
+#include "app/config.hpp"
+
+namespace {
+
+std::string write_temp(const std::string& name, const std::string& body) {
+  const std::string path = "/tmp/" + name;
+  std::ofstream out(path);
+  out << body;
+  out.close();
+  return path;
+}
+
+}  // namespace
+
+TEST(Config, LoadsFullDocument) {
+  const std::string path = write_temp("omni_full.yaml", R"(
+source:
+  type: file
+  file: /tmp/clip.mp4
+  resolution: 2560x1280
+  bitrate: 1048576
+decode:
+  prefer_hw: false
+  vaapi_device: /dev/dri/renderD128
+lens:
+  front: { fx: 500.0, fy: 501.0, cx: 480.0, cy: 481.0 }
+  rear:  { fx: 502.0, fy: 503.0, cx: 482.0, cy: 483.0 }
+  model: equidistant
+  rotate_halves: false
+  crop_size: 960
+extrinsics:
+  translation: [0.0, 0.0, -0.105]
+  rotation_deg: [-0.5, 0.0, 1.1]
+projection:
+  type: dynamic_erp
+  yaw: 12.0
+  pitch: -3.0
+  roll: 1.5
+  fov: 170.0
+  out_width: 2560
+  out_height: 1280
+  seam_feather_deg: 4.0
+ui:
+  view: dynamic_erp
+  zoom: 2.0
+)");
+
+  omni::AppConfig config;
+  std::string error;
+  ASSERT_TRUE(omni::load_config(path, config, error)) << error;
+
+  EXPECT_EQ(config.source.file, "/tmp/clip.mp4");
+  EXPECT_EQ(config.source.resolution, "2560x1280");
+  EXPECT_EQ(config.source.bitrate, 1048576);
+  EXPECT_FALSE(config.prefer_hw);
+  EXPECT_DOUBLE_EQ(config.rig.front.fx, 500.0);
+  EXPECT_DOUBLE_EQ(config.rig.rear.cy, 483.0);
+  EXPECT_FALSE(config.rotate_halves);
+  EXPECT_EQ(config.projection.type, omni::ProjectionType::DynamicErp);
+  EXPECT_DOUBLE_EQ(config.projection.yaw_deg, 12.0);
+  EXPECT_EQ(config.projection.out_width, 2560);
+  EXPECT_EQ(config.view, "dynamic_erp");
+  EXPECT_DOUBLE_EQ(config.zoom, 2.0);
+}
+
+TEST(Config, MissingFileReportsError) {
+  omni::AppConfig config;
+  std::string error;
+  EXPECT_FALSE(omni::load_config("/tmp/omni_missing.yaml", config, error));
+  EXPECT_FALSE(error.empty());
+}
+
+TEST(Config, RejectsNonPositiveFocalLength) {
+  const std::string path = write_temp("omni_bad_fx.yaml", R"(
+lens:
+  front: { fx: 0.0, fy: 480.0, cx: 480.0, cy: 480.0 }
+  rear:  { fx: 480.0, fy: 480.0, cx: 480.0, cy: 480.0 }
+)");
+  omni::AppConfig config;
+  std::string error;
+  ASSERT_TRUE(omni::load_config(path, config, error)) << error;
+  EXPECT_FALSE(omni::validate_config(config, error));
+  EXPECT_NE(error.find("fx"), std::string::npos);
+}
+
+TEST(Config, RejectsUnknownResolution) {
+  const std::string path = write_temp("omni_bad_res.yaml", R"(
+source:
+  resolution: 1234x567
+)");
+  omni::AppConfig config;
+  std::string error;
+  ASSERT_TRUE(omni::load_config(path, config, error)) << error;
+  EXPECT_FALSE(omni::validate_config(config, error));
+  EXPECT_NE(error.find("resolution"), std::string::npos);
+}
+
+TEST(Config, RejectsFovOutOfRange) {
+  const std::string path = write_temp("omni_bad_fov.yaml", R"(
+projection:
+  fov: 200.0
+)");
+  omni::AppConfig config;
+  std::string error;
+  ASSERT_TRUE(omni::load_config(path, config, error)) << error;
+  EXPECT_FALSE(omni::validate_config(config, error));
+  EXPECT_NE(error.find("fov"), std::string::npos);
+}
+
+TEST(Config, RoundTripsThroughSave) {
+  const std::string source_path = write_temp("omni_roundtrip_in.yaml", R"(
+projection:
+  type: dynamic_erp
+  yaw: 33.0
+  out_width: 2304
+  out_height: 1152
+)");
+  omni::AppConfig original;
+  std::string error;
+  ASSERT_TRUE(omni::load_config(source_path, original, error)) << error;
+
+  const std::string out_path = "/tmp/omni_roundtrip_out.yaml";
+  ASSERT_TRUE(omni::save_config(out_path, original, error)) << error;
+
+  omni::AppConfig reloaded;
+  ASSERT_TRUE(omni::load_config(out_path, reloaded, error)) << error;
+  EXPECT_EQ(reloaded.projection.type, omni::ProjectionType::DynamicErp);
+  EXPECT_DOUBLE_EQ(reloaded.projection.yaw_deg, 33.0);
+  EXPECT_EQ(reloaded.projection.out_width, 2304);
+}
+
+TEST(Config, DefaultsAreValid) {
+  omni::AppConfig config;
+  std::string error;
+  EXPECT_TRUE(omni::validate_config(config, error)) << error;
+}

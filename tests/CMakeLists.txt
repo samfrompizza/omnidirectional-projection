@@ -38,3 +38,7 @@ add_test(NAME test_distortion_map COMMAND test_distortion_map)
 add_executable(test_erp_projector test_erp_projector.cpp)
 target_link_libraries(test_erp_projector PRIVATE omni_project omni_core GTest::gtest GTest::gtest_main)
 add_test(NAME test_erp_projector COMMAND test_erp_projector)
+
+add_executable(test_config test_config.cpp)
+target_link_libraries(test_config PRIVATE omni_app GTest::gtest GTest::gtest_main)
+add_test(NAME test_config COMMAND test_config)

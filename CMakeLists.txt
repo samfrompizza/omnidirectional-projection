@@ -61,5 +61,11 @@ target_link_libraries(omni_decode PUBLIC omni_core
   ${AVCODEC_LIBRARIES} ${AVUTIL_LIBRARIES} ${SWSCALE_LIBRARIES} ${LIBVA_LIBRARIES})
 target_include_directories(omni_decode PUBLIC ${AVCODEC_INCLUDE_DIRS} ${AVUTIL_INCLUDE_DIRS} ${SWSCALE_INCLUDE_DIRS} ${LIBVA_INCLUDE_DIRS})
 
+add_library(omni_app STATIC
+  src/app/config.cpp
+)
+target_include_directories(omni_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(omni_app PUBLIC omni_project omni_source yaml-cpp)
+
 enable_testing()
 add_subdirectory(tests)

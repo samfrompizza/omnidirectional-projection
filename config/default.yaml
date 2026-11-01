@@ -1,0 +1,34 @@
+source:
+  type: camera            # camera | file
+  file: ""                # path, if type: file
+  resolution: 1920x960    # 3840x1920 | 2560x1280 | 2304x1152 | 1920x960
+  bitrate: 524288
+
+decode:
+  prefer_hw: true         # VAAPI, else software
+  vaapi_device: /dev/dri/renderD128
+
+lens:
+  front: { fx: 480.0, fy: 480.0, cx: 480.0, cy: 480.0 }
+  rear:  { fx: 480.0, fy: 480.0, cx: 480.0, cy: 480.0 }
+  model: equidistant      # equidistant | kannala_brandt (later)
+  rotate_halves: true     # 90-deg rotation of halves (as in old driver)
+  crop_size: 960
+
+extrinsics:               # rear lens pose relative to front lens
+  translation: [0.0, 0.0, -0.105]
+  rotation_deg: [-0.5, 0.0, 1.1]
+
+projection:
+  type: erp               # erp | dynamic_erp
+  yaw: 0.0
+  pitch: 0.0
+  roll: 0.0
+  fov: 180.0
+  out_width: 1920
+  out_height: 960
+  seam_feather_deg: 3.0
+
+ui:
+  view: erp               # raw | erp | dynamic_erp | distortion
+  zoom: 1.0
