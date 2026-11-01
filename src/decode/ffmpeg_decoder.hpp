@@ -45,6 +45,7 @@ class FfmpegDecoder : public IDecoder {
   int hw_pix_fmt_ = -1;
   bool hardware_ = false;
   bool h265_ = false;
+  bool hw_recreated_ = false;
   int consecutive_errors_ = 0;
   int last_width_ = 0;
   int last_height_ = 0;

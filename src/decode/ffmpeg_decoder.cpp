@@ -36,6 +36,7 @@ FfmpegDecoder::~FfmpegDecoder() { close(); }
 bool FfmpegDecoder::open(bool h265, bool prefer_hw) {
   close();
   h265_ = h265;
+  hw_recreated_ = false;
   if (prefer_hw && open_hardware(h265)) {
     return true;
   }
@@ -206,8 +207,15 @@ bool FfmpegDecoder::decode(const EncodedPacket& packet, Frame& out) {
         log(LogLevel::Warn, "too many decode errors, recreating decoder");
         const bool was_hw = hardware_;
         const bool was_h265 = h265_;
+        const bool force_sw = was_hw && hw_recreated_;
         close();
-        open(was_h265, was_hw);
+        open(was_h265, was_hw && !force_sw);
+        if (was_hw && !force_sw) {
+          hw_recreated_ = true;
+        } else if (force_sw) {
+          log(LogLevel::Warn,
+              "hardware decode failed repeatedly, switched to software");
+        }
       }
       return false;
     }
@@ -227,6 +235,7 @@ bool FfmpegDecoder::decode(const EncodedPacket& packet, Frame& out) {
       if (hw_frame_->format == AV_PIX_FMT_VAAPI) {
         if (av_hwframe_transfer_data(sw_frame_, hw_frame_, 0) < 0) {
           log(LogLevel::Error, "hardware frame transfer failed");
+          av_frame_unref(hw_frame_);
           return false;
         }
         display = sw_frame_;
