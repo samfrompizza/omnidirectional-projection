@@ -202,6 +202,7 @@ void App::run() {
   while (running_ && glfwWindowShouldClose(window) == GLFW_FALSE) {
     glfwPollEvents();
 
+    bool uploaded = false;
     Frame frame{};
     int slot = -1;
     if (pipeline_.latest(frame, slot)) {
@@ -216,6 +217,7 @@ void App::run() {
       upload_texture(frame);
       upload_end_ns = now_ns();
       pipeline_.mark_consumed();
+      uploaded = true;
     }
 
     ImGui_ImplOpenGL3_NewFrame();
@@ -255,8 +257,10 @@ void App::run() {
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     glfwSwapBuffers(window);
-    pipeline_.record_latency(upload_start_ns, upload_end_ns, now_ns(),
-                             rendered_sdk_ns);
+    if (uploaded) {
+      pipeline_.record_latency(upload_start_ns, upload_end_ns, now_ns(),
+                               rendered_sdk_ns);
+    }
   }
 }
 

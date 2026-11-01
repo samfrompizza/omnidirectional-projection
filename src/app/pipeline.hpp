@@ -65,7 +65,7 @@ class Pipeline {
   void record_latency(int64_t upload_start_ns, int64_t upload_end_ns,
                       int64_t render_end_ns, int64_t sdk_ns);
 
-  const cv::Mat& distortion() const;
+  cv::Mat distortion() const;
 
  private:
   void decode_loop();

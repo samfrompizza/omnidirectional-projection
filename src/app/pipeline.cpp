@@ -317,7 +317,10 @@ void Pipeline::record_latency(int64_t upload_start_ns, int64_t upload_end_ns,
   total_timer_.add(render_end_ns - sdk_ns);
 }
 
-const cv::Mat& Pipeline::distortion() const {
+cv::Mat Pipeline::distortion() const {
+  if (!projector_) {
+    return {};
+  }
   return projector_->distortion();
 }
 

@@ -33,7 +33,12 @@ void ErpProjector::set_rig(const LensRig& rig) {
 
 void ErpProjector::rebuild(const ProjectionParams& params) {
   maps_ = MapBuilder::build(params, rig_);
-  distortion_ = DistortionMap::compute(maps_);
+  {
+    // Assign under the mutex so a concurrent distortion() read never observes
+    // a half-swapped cv::Mat header (the UI thread calls distortion()).
+    std::lock_guard<std::mutex> lock(distortion_mutex_);
+    distortion_ = DistortionMap::compute(maps_);
+  }
   // Precompute the seam blend weights as 3-channel front weights so the
   // per-frame path is just two multiplies and an add.
   cv::cvtColor(maps_.weight, weight3_, cv::COLOR_GRAY2BGR);

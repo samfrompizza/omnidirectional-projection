@@ -19,7 +19,9 @@ class IProjector {
                        const ProjectionParams& params) = 0;
 
   // Heatmap of the current projection, empty until the first projection.
-  virtual const cv::Mat& distortion() const = 0;
+  // Returned by value (shallow copy under a lock) because the heatmap is
+  // reassigned by the project thread while the UI thread may read it.
+  virtual cv::Mat distortion() const = 0;
 };
 
 }  // namespace omni

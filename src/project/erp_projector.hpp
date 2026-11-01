@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <mutex>
 
 #include "project/map_builder.hpp"
 #include "project/projector.hpp"
@@ -14,7 +15,10 @@ class ErpProjector : public IProjector {
   void set_rig(const LensRig& rig) override;
   void project(const Frame& in, Frame& out,
                const ProjectionParams& params) override;
-  const cv::Mat& distortion() const override { return distortion_; }
+  cv::Mat distortion() const override {
+    std::lock_guard<std::mutex> lock(distortion_mutex_);
+    return distortion_;
+  }
 
   size_t map_rebuilds() const { return map_rebuilds_; }
 
@@ -38,6 +42,9 @@ class ErpProjector : public IProjector {
   bool has_maps_ = false;
   bool rig_set_ = false;
   size_t map_rebuilds_ = 0;
+  // Guards distortion_ — written by the project thread in rebuild(), read by
+  // the UI thread via distortion().
+  mutable std::mutex distortion_mutex_;
 };
 
 }  // namespace omni
