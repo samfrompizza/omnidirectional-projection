@@ -37,5 +37,13 @@ add_library(omni_geometry STATIC
 target_include_directories(omni_geometry PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(omni_geometry PUBLIC Eigen3::Eigen ${OpenCV_LIBS})
 
+add_library(omni_source STATIC
+  src/source/file_source.cpp
+)
+target_include_directories(omni_source PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(omni_source PUBLIC omni_core
+  ${AVFORMAT_LIBRARIES} ${AVCODEC_LIBRARIES} ${AVUTIL_LIBRARIES})
+target_include_directories(omni_source PUBLIC ${AVFORMAT_INCLUDE_DIRS} ${AVCODEC_INCLUDE_DIRS} ${AVUTIL_INCLUDE_DIRS})
+
 enable_testing()
 add_subdirectory(tests)

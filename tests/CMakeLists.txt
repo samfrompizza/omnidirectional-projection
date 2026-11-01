@@ -18,3 +18,7 @@ foreach(geom_test test_equidistant_model test_fisheye_camera
   target_link_libraries(${geom_test} PRIVATE omni_geometry GTest::gtest GTest::gtest_main)
   add_test(NAME ${geom_test} COMMAND ${geom_test})
 endforeach()
+
+add_executable(test_file_source test_file_source.cpp)
+target_link_libraries(test_file_source PRIVATE omni_source GTest::gtest GTest::gtest_main)
+add_test(NAME test_file_source COMMAND test_file_source)
