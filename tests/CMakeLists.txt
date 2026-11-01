@@ -7,3 +7,11 @@ function(omni_add_test name)
 endfunction()
 
 omni_add_test(test_log)
+
+foreach(geom_test test_equidistant_model test_fisheye_camera
+                   test_equirectangular_camera test_erp_convention
+                   test_lens_params test_fisheye_model)
+  add_executable(${geom_test} ${geom_test}.cpp)
+  target_link_libraries(${geom_test} PRIVATE omni_geometry GTest::gtest GTest::gtest_main)
+  add_test(NAME ${geom_test} COMMAND ${geom_test})
+endforeach()

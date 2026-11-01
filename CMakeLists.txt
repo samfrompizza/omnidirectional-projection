@@ -27,5 +27,13 @@ add_library(omni_core STATIC
 )
 target_include_directories(omni_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
+add_library(omni_geometry STATIC
+  src/geometry/equidistant_model.cpp
+  src/geometry/fisheye_camera.cpp
+  src/geometry/equirectangular_camera.cpp
+)
+target_include_directories(omni_geometry PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(omni_geometry PUBLIC Eigen3::Eigen ${OpenCV_LIBS})
+
 enable_testing()
 add_subdirectory(tests)
