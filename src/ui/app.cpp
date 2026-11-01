@@ -108,12 +108,14 @@ void App::draw_control_panel() {
                    ImGuiWindowFlags_NoMove);
 
   ImGui::Text("View");
+  const ViewMode mode_before = view_panel_.mode();
   for (int i = 0; i < kViewModeCount; ++i) {
     const ViewMode mode = static_cast<ViewMode>(i);
     if (ImGui::RadioButton(view_mode_name(mode), view_panel_.mode() == mode)) {
       view_panel_.set_mode(mode);
     }
   }
+  const bool mode_changed = (view_panel_.mode() != mode_before);
 
   ImGui::Separator();
   ImGui::Text("Projection");
@@ -125,7 +127,7 @@ void App::draw_control_panel() {
   changed |= ImGui::SliderFloat("roll", &state.roll_deg, -180.0f, 180.0f, "%.1f deg");
   changed |= ImGui::SliderFloat("fov", &state.fov_deg, 10.0f, 180.0f, "%.1f deg");
   changed |= ImGui::SliderFloat("zoom", &state.zoom, 1.0f, 8.0f, "%.2fx");
-  if (changed) {
+  if (changed || mode_changed) {
     zoom_ = state.zoom;
     ProjectionParams params = pipeline_.projection();
     apply_controls_to(state, params);
@@ -177,7 +179,7 @@ void App::run() {
 
     draw_control_panel();
     const ViewInput input =
-        view_panel_.draw_and_collect(texture_, tex_width_, tex_height_, zoom_);
+        view_panel_.draw(texture_, tex_width_, tex_height_, zoom_);
     if (input.pan_dx != 0.0f || input.pan_dy != 0.0f || input.wheel != 0.0f) {
       ProjectionParams params = pipeline_.projection();
       params.yaw_deg -= input.pan_dx * 0.25;
