@@ -119,12 +119,32 @@ void Pipeline::stop() {
   if (decoder_) {
     decoder_->close();
   }
-  latest_slot_.store(-1);
+
+  // Drain any decoded slots the project thread did not consume and release
+  // the newest projected slot, so a later restart starts from a clean state
+  // (stale indices in decoded_ready_ would otherwise be re-read against the
+  // freshly reassigned pool on the next start()).
+  int slot = -1;
+  while (decoded_ready_.pop(slot)) {
+    decoded_pool_.release(slot);
+  }
+  decoded_ready_.clear();
+  const int latest = latest_slot_.exchange(-1);
+  if (latest >= 0) {
+    projected_pool_.release(latest);
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(stats_mutex_);
+    decode_timer_.reset();
+    project_timer_.reset();
+    total_timer_.reset();
+    fps_ = 0.0;
+  }
 }
 
 void Pipeline::decode_loop() {
   EncodedPacket packet;
-  int64_t last_frame_ns = 0;
   int frames_in_window = 0;
   int64_t window_start_ns = now_ns();
 
@@ -153,7 +173,9 @@ void Pipeline::decode_loop() {
       decode_timer_.add(frame.stage_ts_ns[kStageDecode] - start_ns);
     }
 
-    decoded_ready_.push(slot);
+    if (!decoded_ready_.push(slot)) {
+      decoded_pool_.release(slot);
+    }
 
     ++frames_in_window;
     const int64_t now = now_ns();
@@ -167,9 +189,7 @@ void Pipeline::decode_loop() {
         window_start_ns = now;
       }
     }
-    last_frame_ns = now;
   }
-  (void)last_frame_ns;
 }
 
 void Pipeline::project_loop() {

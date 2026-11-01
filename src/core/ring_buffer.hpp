@@ -56,6 +56,14 @@ class RingBuffer {
 
   size_t dropped() const { return dropped_.load(std::memory_order_relaxed); }
 
+  // Reset the queue to empty and zero the drop counter. Call only when both
+  // the producer and consumer threads have stopped (single-threaded access).
+  void clear() {
+    head_.store(0, std::memory_order_relaxed);
+    tail_.store(0, std::memory_order_relaxed);
+    dropped_.store(0, std::memory_order_relaxed);
+  }
+
  private:
   std::array<T, N> slots_{};
   std::atomic<size_t> head_{0};  // producer writes, consumer reads
