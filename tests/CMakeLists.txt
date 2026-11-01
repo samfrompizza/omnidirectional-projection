@@ -52,3 +52,6 @@ target_link_libraries(test_view_panel PRIVATE omni_ui)
 
 omni_add_test(test_app_controls)
 target_link_libraries(test_app_controls PRIVATE omni_ui)
+
+omni_add_test(test_stats_panel)
+target_link_libraries(test_stats_panel PRIVATE omni_ui)

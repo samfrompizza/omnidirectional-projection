@@ -8,6 +8,7 @@
 #include <cstdio>
 
 #include "core/log.hpp"
+#include "ui/stats_panel.hpp"
 
 namespace ui {
 namespace {
@@ -150,6 +151,8 @@ void App::draw_control_panel() {
       }
     }
   }
+
+  draw_stats(pipeline_.stats());
 
   ImGui::End();
 }

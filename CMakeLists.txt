@@ -91,6 +91,7 @@ target_link_libraries(imgui PUBLIC glfw OpenGL::GL)
 
 add_library(omni_ui STATIC
   src/ui/app.cpp
+  src/ui/stats_panel.cpp
   src/ui/view_panel.cpp
 )
 target_link_libraries(omni_ui PUBLIC omni_app imgui glfw OpenGL::GL)
