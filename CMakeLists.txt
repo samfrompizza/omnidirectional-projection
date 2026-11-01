@@ -69,9 +69,10 @@ target_include_directories(omni_decode PUBLIC ${AVCODEC_INCLUDE_DIRS} ${AVUTIL_I
 
 add_library(omni_app STATIC
   src/app/config.cpp
+  src/app/pipeline.cpp
 )
 target_include_directories(omni_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(omni_app PUBLIC omni_project omni_source yaml-cpp)
+target_link_libraries(omni_app PUBLIC omni_project omni_source omni_decode yaml-cpp)
 
 enable_testing()
 add_subdirectory(tests)

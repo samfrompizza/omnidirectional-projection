@@ -1,0 +1,87 @@
+#pragma once
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#include <opencv2/core.hpp>
+
+#include "app/config.hpp"
+#include "core/frame_pool.hpp"
+#include "core/ring_buffer.hpp"
+#include "core/stage_timer.hpp"
+#include "decode/decoder.hpp"
+#include "project/projector.hpp"
+#include "source/frame_source.hpp"
+
+namespace omni {
+
+struct PipelineStats {
+  int64_t decode_p50_ns = 0;
+  int64_t decode_p95_ns = 0;
+  int64_t project_p50_ns = 0;
+  int64_t project_p95_ns = 0;
+  int64_t total_p50_ns = 0;
+  int64_t total_p95_ns = 0;
+  size_t dropped_packets = 0;
+  size_t dropped_frames = 0;
+  double fps = 0.0;
+  bool hardware_decoder = false;
+};
+
+// Owns the source, decoder, projector and the threads that connect them.
+// Frames move between stages by pool index through SPSC ring buffers.
+class Pipeline {
+ public:
+  Pipeline();
+  ~Pipeline();
+
+  bool start(const AppConfig& config, std::string& error);
+  void stop();
+  bool running() const { return running_.load(); }
+
+  PipelineStats stats() const;
+
+  void set_projection(const ProjectionParams& params);
+  ProjectionParams projection() const;
+
+  // Hands the newest projected frame to the caller. The caller must call
+  // release(slot) when done. Returns false when nothing is ready.
+  bool latest(Frame& out, int& slot);
+  void release(int slot);
+
+  const cv::Mat& distortion() const;
+
+ private:
+  void decode_loop();
+  void project_loop();
+
+  std::unique_ptr<IFrameSource> source_;
+  std::unique_ptr<IDecoder> decoder_;
+  std::unique_ptr<IProjector> projector_;
+
+  FramePool decoded_pool_;
+  FramePool projected_pool_;
+  RingBuffer<int, 8> decoded_ready_;
+  RingBuffer<int, 8> projected_ready_;
+
+  std::thread decode_thread_;
+  std::thread project_thread_;
+  std::atomic<bool> running_{false};
+
+  mutable std::mutex params_mutex_;
+  ProjectionParams params_;
+
+  mutable std::mutex stats_mutex_;
+  StageTimer decode_timer_;
+  StageTimer project_timer_;
+  StageTimer total_timer_;
+  double fps_ = 0.0;
+  bool hardware_ = false;
+
+  std::atomic<int> latest_slot_{-1};
+};
+
+}  // namespace omni
