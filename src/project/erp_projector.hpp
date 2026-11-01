@@ -33,8 +33,10 @@ class ErpProjector : public IProjector {
   cv::Mat inv_weight3_;
   cv::Mat front_scaled_;
   cv::Mat rear_scaled_;
+  cv::Mat blended_f_;
   cv::Mat blended_;
   bool has_maps_ = false;
+  bool rig_set_ = false;
   size_t map_rebuilds_ = 0;
 };
 

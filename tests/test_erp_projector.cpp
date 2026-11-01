@@ -38,6 +38,16 @@ void fill_gradient(omni::Frame& frame) {
   }
 }
 
+// Fills the left half (front lens) with `front` and the right half (rear lens)
+// with `rear`, so the projection output reveals which half each pixel sampled.
+void fill_halves(omni::Frame& frame, const cv::Vec3b& front,
+                 const cv::Vec3b& rear) {
+  cv::Mat view(frame.height, frame.width, CV_8UC3, frame.data, frame.stride);
+  const int half = frame.width / 2;
+  view(cv::Rect(0, 0, half, frame.height)).setTo(front);
+  view(cv::Rect(half, 0, half, frame.height)).setTo(rear);
+}
+
 }  // namespace
 
 TEST(ErpProjector, ProducesOutputOfRequestedSize) {
@@ -128,4 +138,34 @@ TEST(ErpProjector, RejectsMismatchedInputSize) {
                     make_params());
   // A mismatched input must not crash; the output stays untouched.
   EXPECT_EQ(projector.map_rebuilds(), 0u);
+}
+
+TEST(ErpProjector, RearHalfSamplesRightHalf) {
+  omni::FramePool input_pool(2, 1920, 960, omni::PixelFormat::BGR24);
+  omni::FramePool output_pool(2, 1920, 960, omni::PixelFormat::BGR24);
+  const int in_slot = input_pool.acquire();
+  const int out_slot = output_pool.acquire();
+  // Front = left half = red, rear = right half = blue (BGR).
+  fill_halves(input_pool.at(in_slot), cv::Vec3b(0, 0, 255),
+              cv::Vec3b(255, 0, 0));
+
+  omni::ErpProjector projector;
+  projector.set_rig(make_rig());
+  projector.project(input_pool.at(in_slot), output_pool.at(out_slot),
+                    make_params());
+
+  const cv::Mat view(960, 1920, CV_8UC3, output_pool.at(out_slot).data,
+                     output_pool.at(out_slot).stride);
+
+  // ERP center (lon=0) is the front lens axis -> pure front (red):
+  // high red channel (BGR index 2), low blue channel (BGR index 0).
+  const cv::Vec3b center = view.at<cv::Vec3b>(480, 960);
+  EXPECT_GT(center[2], 200);
+  EXPECT_LT(center[0], 50);
+
+  // Rear lens axis (lon=180) is the ERP left edge x=0 -> pure rear (blue):
+  // high blue channel (BGR index 0), low red channel (BGR index 2).
+  const cv::Vec3b rear = view.at<cv::Vec3b>(480, 0);
+  EXPECT_GT(rear[0], 200);
+  EXPECT_LT(rear[2], 50);
 }

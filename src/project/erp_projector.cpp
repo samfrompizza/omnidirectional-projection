@@ -23,10 +23,11 @@ bool same_rig(const LensRig& a, const LensRig& b) {
 }  // namespace
 
 void ErpProjector::set_rig(const LensRig& rig) {
-  if (same_rig(rig_, rig)) {
+  if (rig_set_ && same_rig(rig_, rig)) {
     return;
   }
   rig_ = rig;
+  rig_set_ = true;
   has_maps_ = false;
 }
 
@@ -45,6 +46,10 @@ void ErpProjector::rebuild(const ProjectionParams& params) {
 void ErpProjector::project(const Frame& in, Frame& out,
                            const ProjectionParams& params) {
   if (in.data == nullptr || out.data == nullptr) {
+    return;
+  }
+  if (in.fmt != PixelFormat::BGR24 || out.fmt != PixelFormat::BGR24) {
+    log(LogLevel::Warn, "projector: frames must be BGR24");
     return;
   }
   if (in.width != rig_.half_width * 2 || in.height != rig_.half_height) {
@@ -77,9 +82,12 @@ void ErpProjector::project(const Frame& in, Frame& out,
             cv::INTER_LINEAR, cv::BORDER_CONSTANT, cv::Scalar(0, 0, 0));
 
   // Feather the seam: weight is 1 near the front lens axis, 0 near the rear.
-  cv::multiply(front_result_, weight3_, front_scaled_, 1.0, CV_8UC3);
-  cv::multiply(rear_result_, inv_weight3_, rear_scaled_, 1.0, CV_8UC3);
-  cv::add(front_scaled_, rear_scaled_, blended_);
+  // The multiply must run in float — declaring CV_8UC3 would saturate the
+  // [0,1] weights to 0/1 and binarize the blend.
+  cv::multiply(front_result_, weight3_, front_scaled_, 1.0, CV_32F);
+  cv::multiply(rear_result_, inv_weight3_, rear_scaled_, 1.0, CV_32F);
+  cv::add(front_scaled_, rear_scaled_, blended_f_);
+  blended_f_.convertTo(blended_, CV_8U);
 
   cv::Mat out_view(out.height, out.width, CV_8UC3, out.data, out.stride);
   blended_.copyTo(out_view);
