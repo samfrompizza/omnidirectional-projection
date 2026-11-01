@@ -6,48 +6,60 @@
 
 namespace omni {
 
-// Single-producer single-consumer ring buffer with drop-oldest overflow. When
-// full, push() overwrites the oldest entry and counts it in dropped(), so a
-// slow consumer never blocks the producer and never falls progressively behind.
-// head_/tail_ are monotonic counters (never wrapped); the modulo N is applied
-// only when indexing slots_, so the buffer holds a full N entries.
+// Single-producer single-consumer fixed-capacity FIFO queue. The producer
+// owns head_ and the consumer owns tail_; neither thread ever writes the
+// other's index, so the queue is race-free by construction and needs no
+// lock and no sequence numbers.
+//
+// Overflow policy: drop-newest. When the buffer is full, push() discards the
+// incoming value, counts it in dropped(), and returns false. The producer
+// must never advance tail_ (that is the consumer's pointer), and rejecting
+// the newest value is the only way to stay bounded without touching it.
+// A consumer that falls behind therefore sees a FIFO stream with gaps, and
+// received + dropped == pushed holds exactly.
 template <typename T, size_t N>
 class RingBuffer {
  public:
   static_assert(N >= 2, "RingBuffer needs at least two slots");
 
+  // Producer side. Returns false when the buffer is full (value dropped).
   bool push(const T& value) {
     const size_t head = head_.load(std::memory_order_relaxed);
-    if (head - tail_.load(std::memory_order_acquire) == N) {
-      // Full: drop the oldest entry before writing.
-      tail_.fetch_add(1, std::memory_order_relaxed);
+    const size_t tail = tail_.load(std::memory_order_acquire);
+    if (head - tail >= N) {
       dropped_.fetch_add(1, std::memory_order_relaxed);
+      return false;
     }
     slots_[head % N] = value;
     head_.store(head + 1, std::memory_order_release);
     return true;
   }
 
+  // Consumer side. Returns false when empty.
   bool pop(T& out) {
-    if (head_ == tail_) {
+    const size_t tail = tail_.load(std::memory_order_relaxed);
+    if (tail == head_.load(std::memory_order_acquire)) {
       return false;
     }
-    out = slots_[tail_ % N];
-    tail_.fetch_add(1, std::memory_order_release);
+    out = slots_[tail % N];
+    tail_.store(tail + 1, std::memory_order_release);
     return true;
   }
 
+  // Occupancy. Safe on the producer or consumer thread; a third thread may
+  // observe a transient value, so this is guarded against underflow.
   size_t size() const {
-    return head_.load(std::memory_order_acquire) -
-           tail_.load(std::memory_order_acquire);
+    const size_t head = head_.load(std::memory_order_acquire);
+    const size_t tail = tail_.load(std::memory_order_acquire);
+    return head >= tail ? head - tail : 0;
   }
 
   size_t dropped() const { return dropped_.load(std::memory_order_relaxed); }
 
  private:
   std::array<T, N> slots_{};
-  std::atomic<size_t> head_{0};
-  std::atomic<size_t> tail_{0};
+  std::atomic<size_t> head_{0};  // producer writes, consumer reads
+  std::atomic<size_t> tail_{0};  // consumer writes, producer reads
   std::atomic<size_t> dropped_{0};
 };
 

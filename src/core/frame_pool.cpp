@@ -12,7 +12,7 @@ int bytes_per_pixel(PixelFormat fmt) {
     case PixelFormat::NV12:
       return 1;
   }
-  return 3;
+  throw std::invalid_argument("FramePool: unsupported pixel format");
 }
 
 }  // namespace
@@ -24,24 +24,29 @@ FramePool::FramePool(int slots, int width, int height, PixelFormat fmt) {
   const int bpp = bytes_per_pixel(fmt);
   const size_t row_bytes = static_cast<size_t>(width) * bpp;
   // NV12 stores a full luma plane plus a half-height interleaved chroma plane.
-  const size_t total = fmt == PixelFormat::NV12
-                           ? row_bytes * height * 3 / 2
-                           : row_bytes * height;
-  slots_.resize(static_cast<size_t>(slots));
-  for (Slot& slot : slots_) {
-    slot.storage.assign(total, 0);
-    slot.frame.data = slot.storage.data();
-    slot.frame.width = width;
-    slot.frame.height = height;
-    slot.frame.stride = static_cast<int>(row_bytes);
-    slot.frame.fmt = fmt;
+  const size_t slot_bytes = fmt == PixelFormat::NV12
+                                ? row_bytes * height * 3 / 2
+                                : row_bytes * height;
+  const size_t count = static_cast<size_t>(slots);
+
+  storage_.assign(count * slot_bytes, 0);
+  frames_.resize(count);
+  in_use_ = std::vector<std::atomic<bool>>(count);
+  for (size_t i = 0; i < count; ++i) {
+    Frame& frame = frames_[i];
+    frame.data = storage_.data() + i * slot_bytes;
+    frame.width = width;
+    frame.height = height;
+    frame.stride = static_cast<int>(row_bytes);
+    frame.fmt = fmt;
+    in_use_[i].store(false, std::memory_order_relaxed);
   }
 }
 
 int FramePool::acquire() {
-  for (size_t i = 0; i < slots_.size(); ++i) {
+  for (size_t i = 0; i < in_use_.size(); ++i) {
     bool expected = false;
-    if (slots_[i].in_use.compare_exchange_strong(expected, true)) {
+    if (in_use_[i].compare_exchange_strong(expected, true)) {
       return static_cast<int>(i);
     }
   }
@@ -52,13 +57,13 @@ void FramePool::release(int index) {
   if (index < 0 || index >= capacity()) {
     return;
   }
-  slots_[static_cast<size_t>(index)].in_use.store(false);
+  in_use_[static_cast<size_t>(index)].store(false, std::memory_order_release);
 }
 
-Frame& FramePool::at(int index) { return slots_[static_cast<size_t>(index)].frame; }
+Frame& FramePool::at(int index) { return frames_[static_cast<size_t>(index)]; }
 
 const Frame& FramePool::at(int index) const {
-  return slots_[static_cast<size_t>(index)].frame;
+  return frames_[static_cast<size_t>(index)];
 }
 
 }  // namespace omni
