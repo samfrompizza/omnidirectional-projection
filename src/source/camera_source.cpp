@@ -94,8 +94,7 @@ bool CameraSource::start(const SourceConfig& config) {
 
   delegate_ = std::make_shared<CameraStreamDelegate>(this);
   camera_->SetStreamDelegate(delegate_);
-  camera_->SyncLocalTimeToCamera(static_cast<unsigned long>(std::time(nullptr)),
-                                 0);
+  camera_->SyncLocalTimeToCamera(static_cast<uint64_t>(std::time(nullptr)), 0);
 
   ins_camera::LiveStreamParam param;
   param.video_resolution = to_sdk_resolution(config.resolution);
@@ -156,6 +155,9 @@ bool CameraSource::read_calibration(std::string& raw) {
 
 void CameraSource::on_video_data(const uint8_t* data, size_t size,
                                  int64_t timestamp, int) {
+  if (!running_.load()) {
+    return;
+  }
   EncodedPacket packet;
   packet.data.assign(data, data + size);
   packet.keyframe = false;
