@@ -22,3 +22,7 @@ endforeach()
 add_executable(test_file_source test_file_source.cpp)
 target_link_libraries(test_file_source PRIVATE omni_source GTest::gtest GTest::gtest_main)
 add_test(NAME test_file_source COMMAND test_file_source)
+
+add_executable(test_ffmpeg_decoder test_ffmpeg_decoder.cpp)
+target_link_libraries(test_ffmpeg_decoder PRIVATE omni_decode omni_source GTest::gtest GTest::gtest_main)
+add_test(NAME test_ffmpeg_decoder COMMAND test_ffmpeg_decoder)
