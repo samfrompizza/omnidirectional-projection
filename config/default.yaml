@@ -1,7 +1,7 @@
 source:
   type: camera            # camera | file
   file: ""                # path, if type: file
-  resolution: 1920x960    # 3840x1920 | 2560x1280 | 2304x1152 | 1920x960
+  resolution: 1920x960    # 3840x1920 | 2560x1280 | 2240x1120 | 1920x960
   bitrate: 524288
 
 decode:

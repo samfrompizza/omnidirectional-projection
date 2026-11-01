@@ -1,0 +1,166 @@
+#include "source/camera_source.hpp"
+
+#include <ctime>
+
+#include "camera.h"
+#include "core/log.hpp"
+#include "device_discovery.h"
+#include "ins_types.h"
+#include "photography_settings.h"
+#include "stream_delegate.h"
+
+namespace omni {
+namespace {
+
+ins_camera::VideoResolution to_sdk_resolution(const std::string& name) {
+  if (name == "3840x1920") {
+    return ins_camera::VideoResolution::RES_3840_1920P30;
+  }
+  if (name == "2560x1280") {
+    return ins_camera::VideoResolution::RES_2560_1280P30;
+  }
+  if (name == "2240x1120") {
+    return ins_camera::VideoResolution::RES_2240_1120P30;
+  }
+  return ins_camera::VideoResolution::RES_1920_960P30;
+}
+
+void resolution_size(const std::string& name, int& width, int& height) {
+  if (name == "3840x1920") {
+    width = 3840;
+    height = 1920;
+  } else if (name == "2560x1280") {
+    width = 2560;
+    height = 1280;
+  } else if (name == "2240x1120") {
+    width = 2240;
+    height = 1120;
+  } else {
+    width = 1920;
+    height = 960;
+  }
+}
+
+// Bridges the SDK callback into the owning CameraSource.
+class CameraStreamDelegate : public ins_camera::StreamDelegate {
+ public:
+  explicit CameraStreamDelegate(CameraSource* owner) : owner_(owner) {}
+
+  void OnAudioData(const uint8_t*, size_t, int64_t) override {}
+
+  void OnVideoData(const uint8_t* data, size_t size, int64_t timestamp,
+                   uint8_t, int stream_index) override {
+    if (stream_index != 0 || size == 0) {
+      return;
+    }
+    owner_->on_video_data(data, size, timestamp, stream_index);
+  }
+
+  void OnGyroData(const std::vector<ins_camera::GyroData>&) override {}
+
+  void OnExposureData(const ins_camera::ExposureData&) override {}
+
+ private:
+  CameraSource* owner_;
+};
+
+}  // namespace
+
+CameraSource::CameraSource() = default;
+
+CameraSource::~CameraSource() { stop(); }
+
+bool CameraSource::start(const SourceConfig& config) {
+  stop();
+  info_ = SourceInfo{};
+
+  ins_camera::DeviceDiscovery discovery;
+  auto devices = discovery.GetAvailableDevices();
+  if (devices.empty()) {
+    info_.reason = "camera not found";
+    log(LogLevel::Warn, info_.reason);
+    return false;
+  }
+
+  camera_ = std::make_shared<ins_camera::Camera>(devices[0].info);
+  if (!camera_->Open()) {
+    discovery.FreeDeviceDescriptors(devices);
+    camera_.reset();
+    info_.reason = "camera failed to open";
+    log(LogLevel::Error, info_.reason);
+    return false;
+  }
+  discovery.FreeDeviceDescriptors(devices);
+
+  delegate_ = std::make_shared<CameraStreamDelegate>(this);
+  camera_->SetStreamDelegate(delegate_);
+  camera_->SyncLocalTimeToCamera(static_cast<unsigned long>(std::time(nullptr)),
+                                 0);
+
+  ins_camera::LiveStreamParam param;
+  param.video_resolution = to_sdk_resolution(config.resolution);
+  param.lrv_video_resulution = ins_camera::VideoResolution::RES_1440_720P30;
+  param.video_bitrate = static_cast<uint32_t>(config.bitrate);
+  param.enable_audio = false;
+  param.enable_gyro = false;
+  param.using_lrv = false;
+
+  if (!camera_->StartLiveStreaming(param)) {
+    camera_->Close();
+    camera_.reset();
+    delegate_.reset();
+    info_.reason = "camera refused to start streaming";
+    log(LogLevel::Error, info_.reason);
+    return false;
+  }
+
+  resolution_size(config.resolution, info_.width, info_.height);
+  info_.h265 = camera_->GetVideoEncodeType() == ins_camera::VideoEncodeType::H265;
+  info_.connected = true;
+  running_.store(true);
+  log(LogLevel::Info, "camera streaming at " + config.resolution);
+  return true;
+}
+
+void CameraSource::stop() {
+  running_.store(false);
+  if (camera_) {
+    camera_->StopLiveStreaming();
+    camera_->Close();
+  }
+  camera_.reset();
+  delegate_.reset();
+  info_.connected = false;
+}
+
+bool CameraSource::pollEncoded(EncodedPacket& out) {
+  if (!running_.load()) {
+    return false;
+  }
+  return packets_.pop(out);
+}
+
+SourceInfo CameraSource::info() const { return info_; }
+
+bool CameraSource::read_calibration(std::string& raw) {
+  if (!camera_) {
+    return false;
+  }
+  const ins_camera::PreviewParam preview = camera_->GetPreviewParam();
+  if (preview.GetCalibrationCount() == 0) {
+    return false;
+  }
+  raw = preview.GetCalibration(0);
+  return !raw.empty();
+}
+
+void CameraSource::on_video_data(const uint8_t* data, size_t size,
+                                 int64_t timestamp, int) {
+  EncodedPacket packet;
+  packet.data.assign(data, data + size);
+  packet.keyframe = false;
+  packet.ts_ns = timestamp;
+  packets_.push(packet);
+}
+
+}  // namespace omni

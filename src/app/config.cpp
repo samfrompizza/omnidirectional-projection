@@ -11,7 +11,7 @@ namespace omni {
 namespace {
 
 constexpr std::array<const char*, 4> kResolutions = {"3840x1920", "2560x1280",
-                                                     "2304x1152", "1920x960"};
+                                                     "2240x1120", "1920x960"};
 
 insta360_geometry::LensParams read_lens(const YAML::Node& node,
                                         const insta360_geometry::LensParams& fallback) {
@@ -256,7 +256,7 @@ bool validate_config(const AppConfig& config, std::string& error) {
   }
   if (!known_resolution) {
     error = "source.resolution must be one of 3840x1920, 2560x1280, "
-            "2304x1152, 1920x960";
+            "2240x1120, 1920x960";
     return false;
   }
   if (config.crop_size <= 0) {

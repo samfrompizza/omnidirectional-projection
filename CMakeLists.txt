@@ -47,11 +47,17 @@ target_link_libraries(omni_project PUBLIC Eigen3::Eigen omni_geometry ${OpenCV_L
 
 add_library(omni_source STATIC
   src/source/file_source.cpp
+  src/source/camera_source.cpp
 )
 target_include_directories(omni_source PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(omni_source PUBLIC omni_core
   ${AVFORMAT_LIBRARIES} ${AVCODEC_LIBRARIES} ${AVUTIL_LIBRARIES})
 target_include_directories(omni_source PUBLIC ${AVFORMAT_INCLUDE_DIRS} ${AVCODEC_INCLUDE_DIRS} ${AVUTIL_INCLUDE_DIRS})
+target_include_directories(omni_source PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/insta360_sdk/include)
+target_link_directories(omni_source PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/insta360_sdk/lib)
+target_link_libraries(omni_source PUBLIC CameraSDK)
 
 add_library(omni_decode STATIC
   src/decode/ffmpeg_decoder.cpp
