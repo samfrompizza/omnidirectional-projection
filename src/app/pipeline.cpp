@@ -141,6 +141,9 @@ void Pipeline::stop() {
     total_timer_.reset();
     fps_ = 0.0;
   }
+
+  projected_consumed_.store(true, std::memory_order_relaxed);
+  dropped_projected_.store(0, std::memory_order_relaxed);
 }
 
 void Pipeline::decode_loop() {
@@ -200,6 +203,16 @@ void Pipeline::project_loop() {
       continue;
     }
 
+    // Drop the decoded frame when the consumer has not finished reading the
+    // previously published projection. At most one projected frame is ever in
+    // flight, so the render thread never reads a slot the producer is about to
+    // overwrite (drop-newest at the project stage).
+    if (!projected_consumed_.load(std::memory_order_acquire)) {
+      decoded_pool_.release(slot);
+      dropped_projected_.fetch_add(1, std::memory_order_relaxed);
+      continue;
+    }
+
     ProjectionParams params;
     {
       std::lock_guard<std::mutex> lock(params_mutex_);
@@ -229,10 +242,10 @@ void Pipeline::project_loop() {
 
     decoded_pool_.release(slot);
 
-    const int previous = latest_slot_.exchange(out_slot);
-    if (previous >= 0) {
-      projected_pool_.release(previous);
-    }
+    // Publish. The render thread owns the previous slot until it calls
+    // release(), so the producer never frees it here.
+    latest_slot_.store(out_slot, std::memory_order_release);
+    projected_consumed_.store(false, std::memory_order_release);
   }
 }
 
@@ -246,7 +259,7 @@ PipelineStats Pipeline::stats() const {
   out.total_p50_ns = total_timer_.percentile(0.50);
   out.total_p95_ns = total_timer_.percentile(0.95);
   out.dropped_packets = decoded_ready_.dropped();
-  out.dropped_frames = projected_ready_.dropped();
+  out.dropped_frames = dropped_projected_.load();
   out.fps = fps_;
   out.hardware_decoder = hardware_;
   return out;
@@ -273,8 +286,13 @@ bool Pipeline::latest(Frame& out, int& slot) {
 }
 
 void Pipeline::release(int slot) {
-  // The slot stays owned by the pipeline until a newer frame replaces it.
-  (void)slot;
+  if (slot >= 0) {
+    projected_pool_.release(slot);
+  }
+}
+
+void Pipeline::mark_consumed() {
+  projected_consumed_.store(true, std::memory_order_release);
 }
 
 const cv::Mat& Pipeline::distortion() const {

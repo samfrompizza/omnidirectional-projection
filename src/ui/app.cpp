@@ -135,14 +135,21 @@ void App::draw_control_panel() {
 
 void App::run() {
   GLFWwindow* window = glfwGetCurrentContext();
+  int held_slot = -1;
   while (running_ && glfwWindowShouldClose(window) == GLFW_FALSE) {
     glfwPollEvents();
 
     Frame frame{};
     int slot = -1;
     if (pipeline_.latest(frame, slot)) {
+      if (slot != held_slot) {
+        if (held_slot >= 0) {
+          pipeline_.release(held_slot);
+        }
+        held_slot = slot;
+      }
       upload_texture(frame);
-      pipeline_.release(slot);
+      pipeline_.mark_consumed();
     }
 
     ImGui_ImplOpenGL3_NewFrame();

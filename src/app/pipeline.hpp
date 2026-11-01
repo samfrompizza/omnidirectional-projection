@@ -47,10 +47,13 @@ class Pipeline {
   void set_projection(const ProjectionParams& params);
   ProjectionParams projection() const;
 
-  // Hands the newest projected frame to the caller. The caller must call
-  // release(slot) when done. Returns false when nothing is ready.
+  // Hands the newest projected frame to the caller. The caller owns the slot
+  // until it calls release(slot). Returns false when nothing is ready.
   bool latest(Frame& out, int& slot);
   void release(int slot);
+  // Signals that the consumer has finished reading the published frame, so
+  // the project thread may publish the next one.
+  void mark_consumed();
 
   const cv::Mat& distortion() const;
 
@@ -65,7 +68,6 @@ class Pipeline {
   FramePool decoded_pool_;
   FramePool projected_pool_;
   RingBuffer<int, 8> decoded_ready_;
-  RingBuffer<int, 8> projected_ready_;
 
   std::thread decode_thread_;
   std::thread project_thread_;
@@ -82,6 +84,8 @@ class Pipeline {
   bool hardware_ = false;
 
   std::atomic<int> latest_slot_{-1};
+  std::atomic<bool> projected_consumed_{true};
+  std::atomic<size_t> dropped_projected_{0};
 };
 
 }  // namespace omni
