@@ -18,6 +18,30 @@ void glfw_error_callback(int code, const char* description) {
 
 }  // namespace
 
+ControlState read_controls_from(const ProjectionParams& params, ViewMode mode,
+                                float zoom) {
+  ControlState state;
+  state.yaw_deg = static_cast<float>(params.yaw_deg);
+  state.pitch_deg = static_cast<float>(params.pitch_deg);
+  state.roll_deg = static_cast<float>(params.roll_deg);
+  state.fov_deg = static_cast<float>(params.fov_deg);
+  state.zoom = zoom;
+  state.mode = mode;
+  return state;
+}
+
+void apply_controls_to(const ControlState& state, ProjectionParams& params) {
+  params.yaw_deg = state.yaw_deg;
+  params.pitch_deg = state.pitch_deg;
+  params.roll_deg = state.roll_deg;
+  params.fov_deg = state.fov_deg;
+  if (state.mode == ViewMode::DynamicErp) {
+    params.type = ProjectionType::DynamicErp;
+  } else if (state.mode == ViewMode::Erp) {
+    params.type = ProjectionType::Erp;
+  }
+}
+
 App::App(const AppConfig& config) : config_(config) {}
 
 App::~App() { shutdown(); }
@@ -93,28 +117,23 @@ void App::draw_control_panel() {
 
   ImGui::Separator();
   ImGui::Text("Projection");
-  ProjectionParams params = pipeline_.projection();
+  ControlState state =
+      read_controls_from(pipeline_.projection(), view_panel_.mode(), zoom_);
   bool changed = false;
-  // ProjectionParams stores double, but ImGui::SliderFloat takes float*; use a
-  // local float scratch and write back only when a value changed.
-  float yaw = static_cast<float>(params.yaw_deg);
-  float pitch = static_cast<float>(params.pitch_deg);
-  float roll = static_cast<float>(params.roll_deg);
-  float fov = static_cast<float>(params.fov_deg);
-  changed |= ImGui::SliderFloat("yaw", &yaw, -180.0f, 180.0f, "%.1f deg");
-  changed |= ImGui::SliderFloat("pitch", &pitch, -90.0f, 90.0f, "%.1f deg");
-  changed |= ImGui::SliderFloat("roll", &roll, -180.0f, 180.0f, "%.1f deg");
-  changed |= ImGui::SliderFloat("fov", &fov, 10.0f, 180.0f, "%.1f deg");
+  changed |= ImGui::SliderFloat("yaw", &state.yaw_deg, -180.0f, 180.0f, "%.1f deg");
+  changed |= ImGui::SliderFloat("pitch", &state.pitch_deg, -90.0f, 90.0f, "%.1f deg");
+  changed |= ImGui::SliderFloat("roll", &state.roll_deg, -180.0f, 180.0f, "%.1f deg");
+  changed |= ImGui::SliderFloat("fov", &state.fov_deg, 10.0f, 180.0f, "%.1f deg");
+  changed |= ImGui::SliderFloat("zoom", &state.zoom, 1.0f, 8.0f, "%.2fx");
   if (changed) {
-    params.yaw_deg = yaw;
-    params.pitch_deg = pitch;
-    params.roll_deg = roll;
-    params.fov_deg = fov;
+    zoom_ = state.zoom;
+    ProjectionParams params = pipeline_.projection();
+    apply_controls_to(state, params);
     pipeline_.set_projection(params);
   }
   if (ImGui::Button("Reset")) {
-    ProjectionParams reset;
-    pipeline_.set_projection(reset);
+    zoom_ = 1.0f;
+    pipeline_.set_projection(ProjectionParams{});
   }
 
   ImGui::Separator();
@@ -157,7 +176,19 @@ void App::run() {
     ImGui::NewFrame();
 
     draw_control_panel();
-    view_panel_.draw(texture_, tex_width_, tex_height_, 1.0f);
+    const ViewInput input =
+        view_panel_.draw_and_collect(texture_, tex_width_, tex_height_, zoom_);
+    if (input.pan_dx != 0.0f || input.pan_dy != 0.0f || input.wheel != 0.0f) {
+      ProjectionParams params = pipeline_.projection();
+      params.yaw_deg -= input.pan_dx * 0.25;
+      params.pitch_deg += input.pan_dy * 0.25;
+      if (params.pitch_deg > 90.0) params.pitch_deg = 90.0;
+      if (params.pitch_deg < -90.0) params.pitch_deg = -90.0;
+      zoom_ *= (1.0f + input.wheel * 0.1f);
+      if (zoom_ < 1.0f) zoom_ = 1.0f;
+      if (zoom_ > 8.0f) zoom_ = 8.0f;
+      pipeline_.set_projection(params);
+    }
 
     ImGui::Render();
     int display_w = 0;

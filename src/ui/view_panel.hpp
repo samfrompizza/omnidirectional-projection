@@ -11,6 +11,16 @@ constexpr int kViewModeCount = 4;
 
 const char* view_mode_name(ViewMode mode);
 
+struct ViewInput {
+  float pan_dx = 0.0f;
+  float pan_dy = 0.0f;
+  float wheel = 0.0f;
+};
+
+// Reads drag and wheel deltas for the view window. Must be called while the
+// view window is the current ImGui window.
+ViewInput collect_view_input();
+
 class ViewPanel {
  public:
   ViewMode mode() const { return mode_; }
@@ -18,6 +28,11 @@ class ViewPanel {
 
   // Draws the texture into the remaining window area, letterboxed.
   void draw(GLuint texture, int tex_width, int tex_height, float zoom);
+
+  // Same as draw(), but also returns the drag/wheel input captured while the
+  // view window was current.
+  ViewInput draw_and_collect(GLuint texture, int tex_width, int tex_height,
+                             float zoom);
 
  private:
   ViewMode mode_ = ViewMode::Erp;

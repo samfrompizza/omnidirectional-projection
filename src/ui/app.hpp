@@ -17,7 +17,21 @@ using omni::Frame;
 using omni::LogLevel;
 using omni::Pipeline;
 using omni::ProjectionParams;
+using omni::ProjectionType;
 using omni::log;
+
+struct ControlState {
+  float yaw_deg = 0.0f;
+  float pitch_deg = 0.0f;
+  float roll_deg = 0.0f;
+  float fov_deg = 180.0f;
+  float zoom = 1.0f;
+  ViewMode mode = ViewMode::Erp;
+};
+
+ControlState read_controls_from(const ProjectionParams& params, ViewMode mode,
+                                float zoom);
+void apply_controls_to(const ControlState& state, ProjectionParams& params);
 
 class App {
  public:
@@ -38,6 +52,7 @@ class App {
   GLuint texture_ = 0;
   int tex_width_ = 0;
   int tex_height_ = 0;
+  float zoom_ = 1.0f;
   bool running_ = true;
 };
 
