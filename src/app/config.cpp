@@ -3,7 +3,9 @@
 #include <yaml-cpp/yaml.h>
 
 #include <array>
+#include <cstddef>
 #include <fstream>
+#include <vector>
 
 namespace omni {
 namespace {
@@ -44,13 +46,8 @@ bool load_config(const std::string& path, AppConfig& out, std::string& error) {
   }
   probe.close();
 
-  YAML::Node root;
   try {
-    root = YAML::LoadFile(path);
-  } catch (const YAML::Exception& e) {
-    error = std::string("cannot parse config file: ") + e.what();
-    return false;
-  }
+    YAML::Node root = YAML::LoadFile(path);
 
   if (const YAML::Node source = root["source"]) {
     if (source["type"]) {
@@ -110,9 +107,15 @@ bool load_config(const std::string& path, AppConfig& out, std::string& error) {
 
   if (const YAML::Node projection = root["projection"]) {
     if (projection["type"]) {
-      out.projection.type = projection["type"].as<std::string>() == "dynamic_erp"
-                                ? ProjectionType::DynamicErp
-                                : ProjectionType::Erp;
+      const std::string type_str = projection["type"].as<std::string>();
+      if (type_str == "erp") {
+        out.projection.type = ProjectionType::Erp;
+      } else if (type_str == "dynamic_erp") {
+        out.projection.type = ProjectionType::DynamicErp;
+      } else {
+        error = "projection.type must be 'erp' or 'dynamic_erp'";
+        return false;
+      }
     }
     if (projection["yaw"]) {
       out.projection.yaw_deg = projection["yaw"].as<double>();
@@ -147,7 +150,11 @@ bool load_config(const std::string& path, AppConfig& out, std::string& error) {
     }
   }
 
-  return true;
+    return true;
+  } catch (const YAML::Exception& e) {
+    error = std::string("cannot parse config file: ") + e.what();
+    return false;
+  }
 }
 
 bool save_config(const std::string& path, const AppConfig& config,
@@ -216,6 +223,10 @@ bool save_config(const std::string& path, const AppConfig& config,
     return false;
   }
   file << out.c_str() << '\n';
+  if (!file.good()) {
+    error = "failed to write config file: " + path;
+    return false;
+  }
   return true;
 }
 
@@ -250,6 +261,13 @@ bool validate_config(const AppConfig& config, std::string& error) {
   }
   if (config.crop_size <= 0) {
     error = "lens.crop_size must be positive";
+    return false;
+  }
+  const bool known_view = config.view == "raw" || config.view == "erp" ||
+                          config.view == "dynamic_erp" ||
+                          config.view == "distortion";
+  if (!known_view) {
+    error = "ui.view must be one of raw, erp, dynamic_erp, distortion";
     return false;
   }
   return true;

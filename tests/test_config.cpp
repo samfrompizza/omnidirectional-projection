@@ -140,3 +140,25 @@ TEST(Config, DefaultsAreValid) {
   std::string error;
   EXPECT_TRUE(omni::validate_config(config, error)) << error;
 }
+
+TEST(Config, TypeMismatchReportsError) {
+  const std::string path = write_temp("omni_bad_type.yaml", R"(
+source:
+  bitrate: "high"
+)");
+  omni::AppConfig config;
+  std::string error;
+  EXPECT_FALSE(omni::load_config(path, config, error));
+  EXPECT_FALSE(error.empty());
+}
+
+TEST(Config, RejectsUnknownProjectionType) {
+  const std::string path = write_temp("omni_bad_proj_type.yaml", R"(
+projection:
+  type: dynamic_erpp
+)");
+  omni::AppConfig config;
+  std::string error;
+  EXPECT_FALSE(omni::load_config(path, config, error));
+  EXPECT_NE(error.find("projection.type"), std::string::npos);
+}
