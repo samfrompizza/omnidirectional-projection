@@ -42,9 +42,10 @@ Eigen::Matrix3d rotation_matrix(double yaw_deg, double pitch_deg,
 // ERP frame: +Z forward (image center), +X right, +Y up. Body frame: +X along
 // the front lens axis, +Y left, +Z down. The conversion is the same one used
 // by EquirectangularCamera: ray_body = (ray_erp.z, -ray_erp.x, -ray_erp.y).
-Eigen::Vector3d erp_ray(int x, int y, int width, int height) {
+Eigen::Vector3d erp_ray(int x, int y, int width, int height, double fov_rad) {
   const double lon = (static_cast<double>(x) / width) * 2.0 * kPi - kPi;
-  const double lat = (static_cast<double>(y) / height) * kPi - kPi / 2.0;
+  const double lat =
+      (static_cast<double>(y) / height) * fov_rad - fov_rad / 2.0;
   const double cos_lat = std::cos(lat);
   return Eigen::Vector3d(cos_lat * std::cos(lon), -cos_lat * std::sin(lon),
                          -std::sin(lat));
@@ -86,6 +87,8 @@ ProjectionMaps MapBuilder::build(const ProjectionParams& params,
 
   const insta360_geometry::EquidistantModel model;
   const double feather = std::max(1e-4, deg_to_rad(params.seam_feather_deg));
+  const double fov_rad =
+      std::clamp(deg_to_rad(params.fov_deg), deg_to_rad(1.0), kPi);
 
   for (int y = 0; y < params.out_height; ++y) {
     float* fx = maps.front_x.ptr<float>(y);
@@ -96,7 +99,7 @@ ProjectionMaps MapBuilder::build(const ProjectionParams& params,
 
     for (int x = 0; x < params.out_width; ++x) {
       const Eigen::Vector3d ray_body =
-          rotation * erp_ray(x, y, params.out_width, params.out_height);
+          rotation * erp_ray(x, y, params.out_width, params.out_height, fov_rad);
 
       const Eigen::Vector3d front_optical = body_to_optical(ray_body, true);
       const Eigen::Vector3d rear_optical = body_to_optical(ray_body, false);

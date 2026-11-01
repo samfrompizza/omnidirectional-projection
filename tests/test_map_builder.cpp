@@ -92,3 +92,16 @@ TEST(MapBuilder, SameParamsDetectsChange) {
   b.yaw_deg = 1.0;
   EXPECT_FALSE(omni::MapBuilder::same_params(a, b));
 }
+
+TEST(MapBuilder, FovClampsVerticalBand) {
+  const omni::LensRig rig;
+  omni::ProjectionParams wide;
+  wide.fov_deg = 180.0;
+  omni::ProjectionParams narrow;
+  narrow.fov_deg = 90.0;
+  const auto a = omni::MapBuilder::build(wide, rig);
+  const auto b = omni::MapBuilder::build(narrow, rig);
+  // The top row (y = 0) must map to a different latitude when fov changes.
+  EXPECT_GT(cv::norm(a.front_x.row(0), b.front_x.row(0), cv::NORM_INF), 1e-3);
+  EXPECT_GT(cv::norm(a.front_y.row(0), b.front_y.row(0), cv::NORM_INF), 1e-3);
+}

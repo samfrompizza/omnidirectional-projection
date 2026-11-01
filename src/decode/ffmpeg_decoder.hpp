@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 #include "decode/decoder.hpp"
 
@@ -21,7 +22,8 @@ class FfmpegDecoder : public IDecoder {
   FfmpegDecoder() = default;
   ~FfmpegDecoder() override;
 
-  bool open(bool h265, bool prefer_hw) override;
+  bool open(bool h265, bool prefer_hw,
+            const std::string& vaapi_device = "/dev/dri/renderD128") override;
   void close() override;
   bool decode(const EncodedPacket& packet, Frame& out) override;
   bool hardware() const override { return hardware_; }
@@ -29,7 +31,7 @@ class FfmpegDecoder : public IDecoder {
   int consecutive_errors() const { return consecutive_errors_; }
 
  private:
-  bool open_hardware(bool h265);
+  bool open_hardware(bool h265, const std::string& vaapi_device);
   bool open_software(bool h265);
   bool convert_to_bgr(AVFrame* source, Frame& out);
   void reset_parser();
@@ -49,6 +51,7 @@ class FfmpegDecoder : public IDecoder {
   int consecutive_errors_ = 0;
   int last_width_ = 0;
   int last_height_ = 0;
+  std::string vaapi_device_;
 };
 
 }  // namespace omni

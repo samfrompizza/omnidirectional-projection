@@ -73,7 +73,7 @@ bool Pipeline::start(const AppConfig& config, std::string& error) {
                               PixelFormat::BGR24);
 
   decoder_ = std::make_unique<FfmpegDecoder>();
-  if (!decoder_->open(info.h265, config.prefer_hw)) {
+  if (!decoder_->open(info.h265, config.prefer_hw, config.vaapi_device)) {
     error = "decoder failed to open";
     source_->stop();
     source_.reset();
@@ -91,6 +91,10 @@ bool Pipeline::start(const AppConfig& config, std::string& error) {
   {
     std::lock_guard<std::mutex> lock(params_mutex_);
     params_ = config.projection;
+  }
+
+  if (config.rotate_halves || config.crop_size != 960) {
+    log(LogLevel::Warn, "rotate_halves/crop_size are not yet wired (deferred)");
   }
 
   running_.store(true);
@@ -139,11 +143,14 @@ void Pipeline::stop() {
     decode_timer_.reset();
     project_timer_.reset();
     total_timer_.reset();
+    upload_timer_.reset();
+    render_timer_.reset();
     fps_ = 0.0;
   }
 
   projected_consumed_.store(true, std::memory_order_relaxed);
   dropped_projected_.store(0, std::memory_order_relaxed);
+  dropped_pool_.store(0, std::memory_order_relaxed);
 }
 
 void Pipeline::decode_loop() {
@@ -159,6 +166,7 @@ void Pipeline::decode_loop() {
 
     const int slot = decoded_pool_.acquire();
     if (slot < 0) {
+      dropped_pool_.fetch_add(1, std::memory_order_relaxed);
       continue;
     }
 
@@ -236,8 +244,6 @@ void Pipeline::project_loop() {
     {
       std::lock_guard<std::mutex> lock(stats_mutex_);
       project_timer_.add(out.stage_ts_ns[kStageProject] - start_ns);
-      total_timer_.add(out.stage_ts_ns[kStageProject] -
-                       out.stage_ts_ns[kStageSdk]);
     }
 
     decoded_pool_.release(slot);
@@ -258,8 +264,13 @@ PipelineStats Pipeline::stats() const {
   out.project_p95_ns = project_timer_.percentile(0.95);
   out.total_p50_ns = total_timer_.percentile(0.50);
   out.total_p95_ns = total_timer_.percentile(0.95);
+  out.upload_p50_ns = upload_timer_.percentile(0.50);
+  out.upload_p95_ns = upload_timer_.percentile(0.95);
+  out.render_p50_ns = render_timer_.percentile(0.50);
+  out.render_p95_ns = render_timer_.percentile(0.95);
   out.dropped_packets = decoded_ready_.dropped();
   out.dropped_frames = dropped_projected_.load();
+  out.dropped_pool = dropped_pool_.load();
   out.fps = fps_;
   out.hardware_decoder = hardware_;
   return out;
@@ -293,6 +304,17 @@ void Pipeline::release(int slot) {
 
 void Pipeline::mark_consumed() {
   projected_consumed_.store(true, std::memory_order_release);
+}
+
+void Pipeline::record_latency(int64_t upload_start_ns, int64_t upload_end_ns,
+                              int64_t render_end_ns, int64_t sdk_ns) {
+  if (sdk_ns <= 0 || upload_end_ns <= upload_start_ns) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(stats_mutex_);
+  upload_timer_.add(upload_end_ns - upload_start_ns);
+  render_timer_.add(render_end_ns - upload_end_ns);
+  total_timer_.add(render_end_ns - sdk_ns);
 }
 
 const cv::Mat& Pipeline::distortion() const {

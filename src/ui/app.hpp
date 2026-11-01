@@ -5,6 +5,8 @@
 
 #include <string>
 
+#include <opencv2/core.hpp>
+
 #include "app/config.hpp"
 #include "app/pipeline.hpp"
 #include "core/log.hpp"
@@ -44,6 +46,7 @@ class App {
 
  private:
   void upload_texture(const Frame& frame);
+  void upload_distortion(const cv::Mat& heatmap);
   void draw_control_panel();
 
   AppConfig config_;
@@ -52,6 +55,9 @@ class App {
   GLuint texture_ = 0;
   int tex_width_ = 0;
   int tex_height_ = 0;
+  GLuint distortion_texture_ = 0;
+  int dist_tex_width_ = 0;
+  int dist_tex_height_ = 0;
   float zoom_ = 1.0f;
   bool running_ = true;
 };

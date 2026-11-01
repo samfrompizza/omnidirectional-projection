@@ -33,6 +33,8 @@ void draw_stats(const PipelineStats& stats) {
     } rows[] = {
         {"decode", stats.decode_p50_ns, stats.decode_p95_ns},
         {"project", stats.project_p50_ns, stats.project_p95_ns},
+        {"upload", stats.upload_p50_ns, stats.upload_p95_ns},
+        {"render", stats.render_p50_ns, stats.render_p95_ns},
         {"total", stats.total_p50_ns, stats.total_p95_ns},
     };
     for (const auto& row : rows) {
@@ -49,6 +51,7 @@ void draw_stats(const PipelineStats& stats) {
 
   ImGui::Text("dropped packets: %zu", stats.dropped_packets);
   ImGui::Text("dropped frames: %zu", stats.dropped_frames);
+  ImGui::Text("dropped pool: %zu", stats.dropped_pool);
 }
 
 }  // namespace ui

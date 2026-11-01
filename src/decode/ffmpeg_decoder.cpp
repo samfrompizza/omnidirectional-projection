@@ -33,19 +33,22 @@ AVPixelFormat pick_hw_format(AVCodecContext* ctx,
 
 FfmpegDecoder::~FfmpegDecoder() { close(); }
 
-bool FfmpegDecoder::open(bool h265, bool prefer_hw) {
+bool FfmpegDecoder::open(bool h265, bool prefer_hw,
+                         const std::string& vaapi_device) {
   close();
   h265_ = h265;
   hw_recreated_ = false;
-  if (prefer_hw && open_hardware(h265)) {
+  vaapi_device_ = vaapi_device;
+  if (prefer_hw && open_hardware(h265, vaapi_device)) {
     return true;
   }
   return open_software(h265);
 }
 
-bool FfmpegDecoder::open_hardware(bool h265) {
+bool FfmpegDecoder::open_hardware(bool h265, const std::string& vaapi_device) {
   const AVCodecID id = h265 ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264;
-  if (av_hwdevice_ctx_create(&hw_device_, AV_HWDEVICE_TYPE_VAAPI, nullptr,
+  if (av_hwdevice_ctx_create(&hw_device_, AV_HWDEVICE_TYPE_VAAPI,
+                             vaapi_device.empty() ? nullptr : vaapi_device.c_str(),
                              nullptr, 0) < 0) {
     log(LogLevel::Warn, "VAAPI device unavailable, using software decode");
     return false;
@@ -209,7 +212,7 @@ bool FfmpegDecoder::decode(const EncodedPacket& packet, Frame& out) {
         const bool was_h265 = h265_;
         const bool force_sw = was_hw && hw_recreated_;
         close();
-        open(was_h265, was_hw && !force_sw);
+        open(was_h265, was_hw && !force_sw, vaapi_device_);
         if (was_hw && !force_sw) {
           hw_recreated_ = true;
         } else if (force_sw) {

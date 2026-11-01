@@ -25,8 +25,13 @@ struct PipelineStats {
   int64_t project_p95_ns = 0;
   int64_t total_p50_ns = 0;
   int64_t total_p95_ns = 0;
+  int64_t upload_p50_ns = 0;
+  int64_t upload_p95_ns = 0;
+  int64_t render_p50_ns = 0;
+  int64_t render_p95_ns = 0;
   size_t dropped_packets = 0;
   size_t dropped_frames = 0;
+  size_t dropped_pool = 0;
   double fps = 0.0;
   bool hardware_decoder = false;
 };
@@ -55,6 +60,11 @@ class Pipeline {
   // the project thread may publish the next one.
   void mark_consumed();
 
+  // Records end-to-end latency for the frame just presented by the renderer.
+  // sdk_ns is the stage_ts_ns[kStageSdk] carried by the projected frame.
+  void record_latency(int64_t upload_start_ns, int64_t upload_end_ns,
+                      int64_t render_end_ns, int64_t sdk_ns);
+
   const cv::Mat& distortion() const;
 
  private:
@@ -80,12 +90,15 @@ class Pipeline {
   StageTimer decode_timer_;
   StageTimer project_timer_;
   StageTimer total_timer_;
+  StageTimer upload_timer_;
+  StageTimer render_timer_;
   double fps_ = 0.0;
   bool hardware_ = false;
 
   std::atomic<int> latest_slot_{-1};
   std::atomic<bool> projected_consumed_{true};
   std::atomic<size_t> dropped_projected_{0};
+  std::atomic<size_t> dropped_pool_{0};
 };
 
 }  // namespace omni
