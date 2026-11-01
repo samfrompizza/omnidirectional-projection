@@ -30,3 +30,7 @@ add_test(NAME test_ffmpeg_decoder COMMAND test_ffmpeg_decoder)
 add_executable(test_map_builder test_map_builder.cpp)
 target_link_libraries(test_map_builder PRIVATE omni_project GTest::gtest GTest::gtest_main)
 add_test(NAME test_map_builder COMMAND test_map_builder)
+
+add_executable(test_distortion_map test_distortion_map.cpp)
+target_link_libraries(test_distortion_map PRIVATE omni_project GTest::gtest GTest::gtest_main)
+add_test(NAME test_distortion_map COMMAND test_distortion_map)
