@@ -85,6 +85,22 @@ TEST(MapBuilder, WeightIsZeroAtRearCenterAndOneAtFrontCenter) {
   EXPECT_NEAR(maps.weight.at<float>(cy, 0), 0.0f, 1e-3f);
 }
 
+TEST(MapBuilder, ExtrinsicsAffectRearMapOnly) {
+  const omni::LensRig identity = make_rig();
+  omni::LensRig calibrated = make_rig();
+  calibrated.rear_rotation_deg[0] = -0.5;
+  calibrated.rear_rotation_deg[2] = 1.1;
+  calibrated.rear_translation[2] = -0.105;
+  const omni::ProjectionParams params = make_params();
+  const auto a = omni::MapBuilder::build(params, identity);
+  const auto b = omni::MapBuilder::build(params, calibrated);
+  // The front lens is the reference: extrinsics must not touch its maps.
+  EXPECT_EQ(cv::norm(a.front_x, b.front_x, cv::NORM_INF), 0.0);
+  EXPECT_EQ(cv::norm(a.front_y, b.front_y, cv::NORM_INF), 0.0);
+  // The rear maps must shift (rotation + translation perturb the direction).
+  EXPECT_GT(cv::norm(a.rear_x, b.rear_x, cv::NORM_INF), 1e-3);
+  EXPECT_GT(cv::norm(a.rear_y, b.rear_y, cv::NORM_INF), 1e-3);
+}
 TEST(MapBuilder, SameParamsDetectsChange) {
   omni::ProjectionParams a = make_params();
   omni::ProjectionParams b = make_params();

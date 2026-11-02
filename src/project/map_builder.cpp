@@ -59,6 +59,45 @@ Eigen::Vector3d body_to_optical(const Eigen::Vector3d& ray, bool front) {
   return Eigen::Vector3d(ray.y(), -ray.z(), -ray.x());
 }
 
+// Rotation of the rear-lens pose, in the ERP frame: Rz(yaw)·Ry(pitch)·Rx(roll)
+// applied to the ERP-frame ray, matching the insta360_ros_driver convention
+// (rotation_deg = [roll, pitch, yaw]).
+Eigen::Matrix3d extrinsic_rotation(const LensRig& rig) {
+  const double r = deg_to_rad(rig.rear_rotation_deg[0]);  // roll  about X
+  const double p = deg_to_rad(rig.rear_rotation_deg[1]);  // pitch about Y
+  const double y = deg_to_rad(rig.rear_rotation_deg[2]);  // yaw   about Z
+
+  Eigen::Matrix3d rx;
+  rx << 1.0, 0.0, 0.0, 0.0, std::cos(r), -std::sin(r), 0.0, std::sin(r),
+      std::cos(r);
+  Eigen::Matrix3d ry;
+  ry << std::cos(p), 0.0, std::sin(p), 0.0, 1.0, 0.0, -std::sin(p), 0.0,
+      std::cos(p);
+  Eigen::Matrix3d rz;
+  rz << std::cos(y), -std::sin(y), 0.0, std::sin(y), std::cos(y), 0.0, 0.0,
+      0.0, 1.0;
+
+  return rz * ry * rx;
+}
+
+// Transforms a body-frame ray into the rear lens's optical frame, accounting
+// for the rear-lens extrinsics (pose offset from the ideal coaxial rear lens).
+Eigen::Vector3d rear_extrinsic_optical(const Eigen::Vector3d& ray_body,
+                                       const LensRig& rig) {
+  // ERP-frame ray (X right, Y up, Z forward), the inverse of erp_ray.
+  const Eigen::Vector3d point(-ray_body.y(), -ray_body.z(), ray_body.x());
+  // Rotate then translate. The translation is a parallax shift added to the
+  // unit direction (as in insta360_ros_driver: transformed = R * point + t).
+  const Eigen::Vector3d v =
+      extrinsic_rotation(rig) * point +
+      Eigen::Vector3d(rig.rear_translation[0], rig.rear_translation[1],
+                      rig.rear_translation[2]);
+  // insta360_ros_driver maps (X_back, Y_back, Z_back) = (-v.x, v.y, v.z); our
+  // rear optical frame is that with the optical axis flipped to +Z (matching
+  // body_to_optical(rear) = (ray.y, -ray.z, -ray.x)).
+  return Eigen::Vector3d(-v.x(), v.y(), -v.z());
+}
+
 double smoothstep(double edge0, double edge1, double x) {
   if (edge1 <= edge0) {
     return x >= edge1 ? 1.0 : 0.0;
@@ -102,7 +141,7 @@ ProjectionMaps MapBuilder::build(const ProjectionParams& params,
           rotation * erp_ray(x, y, params.out_width, params.out_height, fov_rad);
 
       const Eigen::Vector3d front_optical = body_to_optical(ray_body, true);
-      const Eigen::Vector3d rear_optical = body_to_optical(ray_body, false);
+      const Eigen::Vector3d rear_optical = rear_extrinsic_optical(ray_body, rig);
 
       const auto front_px = model.rayToPixel(front_optical, rig.front);
       const auto rear_px = model.rayToPixel(rear_optical, rig.rear);

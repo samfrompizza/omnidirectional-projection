@@ -98,6 +98,13 @@ bool Pipeline::start(const AppConfig& config, std::string& error) {
   rig.rear.fx = rig.rear.fy = f;
   rig.front.cx = rig.front.cy = rig.half_width / 2.0;
   rig.rear.cx = rig.rear.cy = rig.half_height / 2.0;
+  // Rear-lens extrinsics: pose offset of the rear lens relative to the front
+  // (rotation [roll, pitch, yaw] + translation), from the config's extrinsics
+  // section (insta360_ros_driver calibration: [-0.5, 0, 1.1] deg, [0,0,-0.105] m).
+  for (int i = 0; i < 3; ++i) {
+    rig.rear_rotation_deg[i] = config.extrinsics_rotation_deg[i];
+    rig.rear_translation[i] = config.extrinsics_translation[i];
+  }
   projector_->set_rig(rig);
 
   {

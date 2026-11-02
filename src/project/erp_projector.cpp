@@ -17,7 +17,13 @@ bool same_rig(const LensRig& a, const LensRig& b) {
          a.front.cx == b.front.cx && a.front.cy == b.front.cy &&
          a.rear.fx == b.rear.fx && a.rear.fy == b.rear.fy &&
          a.rear.cx == b.rear.cx && a.rear.cy == b.rear.cy &&
-         a.half_width == b.half_width && a.half_height == b.half_height;
+         a.half_width == b.half_width && a.half_height == b.half_height &&
+         a.rear_rotation_deg[0] == b.rear_rotation_deg[0] &&
+         a.rear_rotation_deg[1] == b.rear_rotation_deg[1] &&
+         a.rear_rotation_deg[2] == b.rear_rotation_deg[2] &&
+         a.rear_translation[0] == b.rear_translation[0] &&
+         a.rear_translation[1] == b.rear_translation[1] &&
+         a.rear_translation[2] == b.rear_translation[2];
 }
 
 }  // namespace
