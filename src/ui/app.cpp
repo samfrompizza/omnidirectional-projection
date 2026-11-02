@@ -92,6 +92,12 @@ bool App::init(std::string& error) {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   glBindTexture(GL_TEXTURE_2D, 0);
 
+  glGenTextures(1, &raw_texture_);
+  glBindTexture(GL_TEXTURE_2D, raw_texture_);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glBindTexture(GL_TEXTURE_2D, 0);
+
   std::string pipeline_error;
   if (!pipeline_.start(config_, pipeline_error)) {
     log(LogLevel::Warn, "pipeline did not start: " + pipeline_error);
@@ -137,9 +143,26 @@ void App::upload_distortion(const cv::Mat& heatmap) {
   glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+void App::upload_raw(const cv::Mat& frame) {
+  if (frame.empty()) {
+    return;
+  }
+  glBindTexture(GL_TEXTURE_2D, raw_texture_);
+  if (frame.cols != raw_tex_width_ || frame.rows != raw_tex_height_) {
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, frame.cols, frame.rows, 0, GL_BGR,
+                 GL_UNSIGNED_BYTE, frame.data);
+    raw_tex_width_ = frame.cols;
+    raw_tex_height_ = frame.rows;
+  } else {
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frame.cols, frame.rows, GL_BGR,
+                    GL_UNSIGNED_BYTE, frame.data);
+  }
+  glBindTexture(GL_TEXTURE_2D, 0);
+}
+
 void App::draw_control_panel() {
   ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-  ImGui::SetNextWindowSize(ImVec2(320.0f, ImGui::GetIO().DisplaySize.y));
+  ImGui::SetNextWindowSize(ImVec2(kPanelWidth, ImGui::GetIO().DisplaySize.y));
   ImGui::Begin("controls", nullptr,
                ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                    ImGuiWindowFlags_NoMove);
@@ -225,14 +248,24 @@ void App::run() {
     ImGui::NewFrame();
 
     draw_control_panel();
+    const ViewMode mode = view_panel_.mode();
+    pipeline_.set_raw_view_enabled(mode == ViewMode::Raw);
     GLuint display_texture = texture_;
     int draw_w = tex_width_;
     int draw_h = tex_height_;
-    if (pipeline_.running() && view_panel_.mode() == ViewMode::Distortion) {
+    if (pipeline_.running() && mode == ViewMode::Distortion) {
       upload_distortion(pipeline_.distortion());
       display_texture = distortion_texture_;
       draw_w = dist_tex_width_;
       draw_h = dist_tex_height_;
+    } else if (pipeline_.running() && mode == ViewMode::Raw) {
+      cv::Mat raw;
+      if (pipeline_.latest_raw(raw)) {
+        upload_raw(raw);
+      }
+      display_texture = raw_texture_;
+      draw_w = raw_tex_width_;
+      draw_h = raw_tex_height_;
     }
     const ViewInput input =
         view_panel_.draw(display_texture, draw_w, draw_h, zoom_);
@@ -273,6 +306,10 @@ void App::shutdown() {
   if (distortion_texture_ != 0) {
     glDeleteTextures(1, &distortion_texture_);
     distortion_texture_ = 0;
+  }
+  if (raw_texture_ != 0) {
+    glDeleteTextures(1, &raw_texture_);
+    raw_texture_ = 0;
   }
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplGlfw_Shutdown();

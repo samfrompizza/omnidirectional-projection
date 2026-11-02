@@ -30,5 +30,5 @@ projection:
   seam_feather_deg: 3.0
 
 ui:
-  view: erp               # raw | erp | dynamic_erp | distortion
+  view: raw               # raw | erp | dynamic_erp | distortion
   zoom: 1.0

@@ -47,6 +47,7 @@ class App {
  private:
   void upload_texture(const Frame& frame);
   void upload_distortion(const cv::Mat& heatmap);
+  void upload_raw(const cv::Mat& frame);
   void draw_control_panel();
 
   AppConfig config_;
@@ -58,6 +59,9 @@ class App {
   GLuint distortion_texture_ = 0;
   int dist_tex_width_ = 0;
   int dist_tex_height_ = 0;
+  GLuint raw_texture_ = 0;
+  int raw_tex_width_ = 0;
+  int raw_tex_height_ = 0;
   float zoom_ = 1.0f;
   bool running_ = true;
 };

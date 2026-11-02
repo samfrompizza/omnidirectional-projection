@@ -86,6 +86,18 @@ bool Pipeline::start(const AppConfig& config, std::string& error) {
   LensRig rig = config.rig;
   rig.half_width = width / 2;
   rig.half_height = height;
+  // Equidistant fisheye: the full 180-degree hemisphere is inscribed in each
+  // square half, so the image circle radius is R = half_width / 2. With the
+  // equidistant model r = f * theta, the focal length is f = R / (pi/2)
+  // = half_width / pi. The config's hardcoded fx/fy (480) treated the radius
+  // as the focal length, so only the central ~57 deg of each hemisphere was
+  // projected and the ERP rendered as three fisheye discs on black.
+  const double kPi = 3.14159265358979323846;
+  const double f = rig.half_width / kPi;
+  rig.front.fx = rig.front.fy = f;
+  rig.rear.fx = rig.rear.fy = f;
+  rig.front.cx = rig.front.cy = rig.half_width / 2.0;
+  rig.rear.cx = rig.rear.cy = rig.half_height / 2.0;
   projector_->set_rig(rig);
 
   {
@@ -93,8 +105,9 @@ bool Pipeline::start(const AppConfig& config, std::string& error) {
     params_ = config.projection;
   }
 
-  if (config.rotate_halves || config.crop_size != 960) {
-    log(LogLevel::Warn, "rotate_halves/crop_size are not yet wired (deferred)");
+  rotate_halves_ = config.rotate_halves;
+  if (config.crop_size != 960) {
+    log(LogLevel::Warn, "crop_size is not yet wired (deferred)");
   }
 
   running_.store(true);
@@ -177,6 +190,18 @@ void Pipeline::decode_loop() {
       continue;
     }
 
+    if (rotate_halves_ && frame.width >= 2) {
+      const int half = frame.width / 2;
+      cv::Mat src(frame.height, frame.width, CV_8UC3, frame.data, frame.stride);
+      cv::Mat front, back, combined;
+      cv::transpose(src(cv::Rect(0, 0, half, frame.height)), front);
+      cv::flip(front, front, 1);  // left half: 90 deg clockwise
+      cv::transpose(src(cv::Rect(half, 0, half, frame.height)), back);
+      cv::flip(back, back, 0);  // right half: 90 deg counter-clockwise
+      cv::hconcat(front, back, combined);
+      combined.copyTo(src);
+    }
+
     frame.stage_ts_ns[kStageSdk] = start_ns;
     frame.stage_ts_ns[kStageDecode] = now_ns();
     {
@@ -186,6 +211,11 @@ void Pipeline::decode_loop() {
 
     if (!decoded_ready_.push(slot)) {
       decoded_pool_.release(slot);
+    } else if (raw_view_enabled_.load(std::memory_order_relaxed)) {
+      std::lock_guard<std::mutex> lock(raw_mutex_);
+      raw_view_ =
+          cv::Mat(frame.height, frame.width, CV_8UC3, frame.data, frame.stride)
+              .clone();
     }
 
     ++frames_in_window;
@@ -322,6 +352,19 @@ cv::Mat Pipeline::distortion() const {
     return {};
   }
   return projector_->distortion();
+}
+
+void Pipeline::set_raw_view_enabled(bool enabled) {
+  raw_view_enabled_.store(enabled, std::memory_order_relaxed);
+}
+
+bool Pipeline::latest_raw(cv::Mat& out) const {
+  std::lock_guard<std::mutex> lock(raw_mutex_);
+  if (raw_view_.empty()) {
+    return false;
+  }
+  out = raw_view_;
+  return true;
 }
 
 }  // namespace omni

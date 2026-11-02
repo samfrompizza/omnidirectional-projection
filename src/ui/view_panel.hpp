@@ -9,6 +9,10 @@ enum class ViewMode { Raw = 0, Erp = 1, DynamicErp = 2, Distortion = 3 };
 
 constexpr int kViewModeCount = 4;
 
+// Fixed width of the control panel docked on the left; the view window starts
+// immediately to its right.
+constexpr float kPanelWidth = 320.0f;
+
 const char* view_mode_name(ViewMode mode);
 
 struct ViewInput {

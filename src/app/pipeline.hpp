@@ -67,6 +67,13 @@ class Pipeline {
 
   cv::Mat distortion() const;
 
+  // Toggles per-frame snapshotting of the decoded (raw) frame for the
+  // "Raw fisheye" view. Off by default so the ERP/Distortion paths pay no copy.
+  void set_raw_view_enabled(bool enabled);
+  // Returns the newest raw snapshot (shallow, refcounted copy). False when
+  // none has been captured yet.
+  bool latest_raw(cv::Mat& out) const;
+
  private:
   void decode_loop();
   void project_loop();
@@ -94,11 +101,16 @@ class Pipeline {
   StageTimer render_timer_;
   double fps_ = 0.0;
   bool hardware_ = false;
+  bool rotate_halves_ = false;
 
   std::atomic<int> latest_slot_{-1};
   std::atomic<bool> projected_consumed_{true};
   std::atomic<size_t> dropped_projected_{0};
   std::atomic<size_t> dropped_pool_{0};
+
+  mutable std::mutex raw_mutex_;
+  cv::Mat raw_view_;
+  std::atomic<bool> raw_view_enabled_{false};
 };
 
 }  // namespace omni

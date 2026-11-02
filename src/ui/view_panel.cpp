@@ -36,8 +36,10 @@ ViewInput collect_view_input() {
 ViewInput ViewPanel::draw(GLuint texture, int tex_width, int tex_height,
                           float zoom) {
   const ImGuiViewport* viewport = ImGui::GetMainViewport();
-  ImGui::SetNextWindowPos(viewport->WorkPos);
-  ImGui::SetNextWindowSize(viewport->WorkSize);
+  ImGui::SetNextWindowPos(
+      ImVec2(viewport->WorkPos.x + kPanelWidth, viewport->WorkPos.y));
+  ImGui::SetNextWindowSize(
+      ImVec2(viewport->WorkSize.x - kPanelWidth, viewport->WorkSize.y));
   ImGui::Begin("view", nullptr,
                ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                    ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
