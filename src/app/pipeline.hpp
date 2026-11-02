@@ -74,6 +74,12 @@ class Pipeline {
   // none has been captured yet.
   bool latest_raw(cv::Mat& out) const;
 
+  // Live calibration of the rear-lens extrinsics (rotation [roll,pitch,yaw] in
+  // degrees + translation in metres). The new pose is applied on the project
+  // thread so the map rebuild never races project()/rebuild().
+  void set_extrinsics(const double rotation_deg[3],
+                      const double translation[3]);
+
  private:
   void decode_loop();
   void project_loop();
@@ -111,6 +117,10 @@ class Pipeline {
   mutable std::mutex raw_mutex_;
   cv::Mat raw_view_;
   std::atomic<bool> raw_view_enabled_{false};
+
+  mutable std::mutex rig_mutex_;
+  LensRig rig_;
+  std::atomic<bool> rig_dirty_{false};
 };
 
 }  // namespace omni

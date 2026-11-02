@@ -49,6 +49,7 @@ class App {
   void upload_distortion(const cv::Mat& heatmap);
   void upload_raw(const cv::Mat& frame);
   void draw_control_panel();
+  void apply_extrinsics();
 
   AppConfig config_;
   Pipeline pipeline_;
@@ -64,6 +65,14 @@ class App {
   int raw_tex_height_ = 0;
   float zoom_ = 1.0f;
   bool running_ = true;
+
+  // Rear-lens extrinsics (calibration sliders). Seeded from config in init().
+  float ext_roll_deg_ = 0.0f;
+  float ext_pitch_deg_ = 0.0f;
+  float ext_yaw_deg_ = 0.0f;
+  float ext_tx_ = 0.0f;
+  float ext_ty_ = 0.0f;
+  float ext_tz_ = 0.0f;
 };
 
 }  // namespace ui

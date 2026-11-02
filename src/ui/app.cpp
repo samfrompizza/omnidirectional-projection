@@ -102,6 +102,12 @@ bool App::init(std::string& error) {
   if (!pipeline_.start(config_, pipeline_error)) {
     log(LogLevel::Warn, "pipeline did not start: " + pipeline_error);
   }
+  ext_roll_deg_ = static_cast<float>(config_.extrinsics_rotation_deg[0]);
+  ext_pitch_deg_ = static_cast<float>(config_.extrinsics_rotation_deg[1]);
+  ext_yaw_deg_ = static_cast<float>(config_.extrinsics_rotation_deg[2]);
+  ext_tx_ = static_cast<float>(config_.extrinsics_translation[0]);
+  ext_ty_ = static_cast<float>(config_.extrinsics_translation[1]);
+  ext_tz_ = static_cast<float>(config_.extrinsics_translation[2]);
   return true;
 }
 
@@ -160,6 +166,12 @@ void App::upload_raw(const cv::Mat& frame) {
   glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+void App::apply_extrinsics() {
+  const double rot[3] = {ext_roll_deg_, ext_pitch_deg_, ext_yaw_deg_};
+  const double trans[3] = {ext_tx_, ext_ty_, ext_tz_};
+  pipeline_.set_extrinsics(rot, trans);
+}
+
 void App::draw_control_panel() {
   ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
   ImGui::SetNextWindowSize(ImVec2(kPanelWidth, ImGui::GetIO().DisplaySize.y));
@@ -196,6 +208,24 @@ void App::draw_control_panel() {
   if (ImGui::Button("Reset")) {
     zoom_ = 1.0f;
     pipeline_.set_projection(ProjectionParams{});
+  }
+
+  ImGui::Separator();
+  ImGui::Text("Extrinsics (rear lens)");
+  bool ext_changed = false;
+  ext_changed |= ImGui::SliderFloat("rot roll", &ext_roll_deg_, -15.0f, 15.0f, "%.2f deg");
+  ext_changed |= ImGui::SliderFloat("rot pitch", &ext_pitch_deg_, -15.0f, 15.0f, "%.2f deg");
+  ext_changed |= ImGui::SliderFloat("rot yaw", &ext_yaw_deg_, -15.0f, 15.0f, "%.2f deg");
+  ext_changed |= ImGui::SliderFloat("tx", &ext_tx_, -0.10f, 0.10f, "%.4f m");
+  ext_changed |= ImGui::SliderFloat("ty", &ext_ty_, -0.10f, 0.10f, "%.4f m");
+  ext_changed |= ImGui::SliderFloat("tz", &ext_tz_, -0.30f, 0.05f, "%.4f m");
+  if (ext_changed) {
+    apply_extrinsics();
+  }
+  if (ImGui::Button("Zero extrinsics")) {
+    ext_roll_deg_ = ext_pitch_deg_ = ext_yaw_deg_ = 0.0f;
+    ext_tx_ = ext_ty_ = ext_tz_ = 0.0f;
+    apply_extrinsics();
   }
 
   ImGui::Separator();

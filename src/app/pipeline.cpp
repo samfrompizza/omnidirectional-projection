@@ -106,6 +106,11 @@ bool Pipeline::start(const AppConfig& config, std::string& error) {
     rig.rear_translation[i] = config.extrinsics_translation[i];
   }
   projector_->set_rig(rig);
+  {
+    std::lock_guard<std::mutex> lock(rig_mutex_);
+    rig_ = rig;
+  }
+  rig_dirty_.store(false, std::memory_order_relaxed);
 
   {
     std::lock_guard<std::mutex> lock(params_mutex_);
@@ -243,6 +248,13 @@ void Pipeline::decode_loop() {
 void Pipeline::project_loop() {
   int slot = -1;
   while (running_.load()) {
+    // Apply pending extrinsics changes on the project thread (set_rig must not
+    // race project()/rebuild(), which also run here).
+    if (rig_dirty_.exchange(false, std::memory_order_acquire)) {
+      std::lock_guard<std::mutex> lock(rig_mutex_);
+      projector_->set_rig(rig_);
+    }
+
     if (!decoded_ready_.pop(slot)) {
       std::this_thread::sleep_for(std::chrono::microseconds(200));
       continue;
@@ -372,6 +384,18 @@ bool Pipeline::latest_raw(cv::Mat& out) const {
   }
   out = raw_view_;
   return true;
+}
+
+void Pipeline::set_extrinsics(const double rotation_deg[3],
+                              const double translation[3]) {
+  {
+    std::lock_guard<std::mutex> lock(rig_mutex_);
+    for (int i = 0; i < 3; ++i) {
+      rig_.rear_rotation_deg[i] = rotation_deg[i];
+      rig_.rear_translation[i] = translation[i];
+    }
+  }
+  rig_dirty_.store(true, std::memory_order_release);
 }
 
 }  // namespace omni
