@@ -1,5 +1,6 @@
 #include "source/camera_source.hpp"
 
+#include <chrono>
 #include <ctime>
 
 #include "camera.h"
@@ -48,8 +49,8 @@ class CameraStreamDelegate : public ins_camera::StreamDelegate {
 
   void OnAudioData(const uint8_t*, size_t, int64_t) override {}
 
-  void OnVideoData(const uint8_t* data, size_t size, int64_t timestamp,
-                   uint8_t, int stream_index) override {
+  void OnVideoData(const uint8_t* data, size_t size, int64_t timestamp, uint8_t,
+                   int stream_index) override {
     if (stream_index != 0 || size == 0) {
       return;
     }
@@ -72,6 +73,9 @@ CameraSource::~CameraSource() { stop(); }
 
 bool CameraSource::start(const SourceConfig& config) {
   stop();
+  packets_.clear();
+  recovering_ = false;
+  lost_ = 0;
   info_ = SourceInfo{};
 
   ins_camera::DeviceDiscovery discovery;
@@ -114,7 +118,8 @@ bool CameraSource::start(const SourceConfig& config) {
   }
 
   resolution_size(config.resolution, info_.width, info_.height);
-  info_.h265 = camera_->GetVideoEncodeType() == ins_camera::VideoEncodeType::H265;
+  info_.h265 =
+      camera_->GetVideoEncodeType() == ins_camera::VideoEncodeType::H265;
   info_.connected = true;
   running_.store(true);
   log(LogLevel::Info, "camera streaming at " + config.resolution);
@@ -139,7 +144,14 @@ bool CameraSource::pollEncoded(EncodedPacket& out) {
   return packets_.pop(out);
 }
 
-SourceInfo CameraSource::info() const { return info_; }
+SourceInfo CameraSource::info() const {
+  SourceInfo result = info_;
+  if (camera_ && running_.load() && !camera_->IsConnected()) {
+    result.connected = false;
+    result.reason = "Camera disconnected";
+  }
+  return result;
+}
 
 bool CameraSource::read_calibration(std::string& raw) {
   if (!camera_) {
@@ -160,9 +172,36 @@ void CameraSource::on_video_data(const uint8_t* data, size_t size,
   }
   EncodedPacket packet;
   packet.data.assign(data, data + size);
-  packet.keyframe = false;
+  // Annex-B IDR (H.264 type 5, H.265 types 19/20/21). Keep parameter sets in
+  // the same chunk.
+  bool key = false;
+  for (size_t i = 0; i + 4 < size; ++i)
+    if (data[i] == 0 && data[i + 1] == 0) {
+      size_t j = i + 2;
+      if (data[j] == 0) ++j;
+      if (j < size && data[j] == 1 && j + 1 < size) {
+        int h = data[j + 1];
+        key |= info_.h265 ? (((h >> 1) & 63) >= 16 && ((h >> 1) & 63) <= 21)
+                          : ((h & 31) == 5);
+      }
+    }
+  if (recovering_ && !key) {
+    lost_.fetch_add(1);
+    return;
+  }
+  packet.keyframe = key;
+  packet.discontinuity = recovering_;
+  packet.complete = false;
+  packet.ingress_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch())
+                          .count();
   packet.ts_ns = timestamp;
-  packets_.push(packet);
+  if (packets_.push(packet))
+    recovering_ = false;
+  else {
+    recovering_ = true;
+    lost_.fetch_add(1);
+  }
 }
 
 }  // namespace omni

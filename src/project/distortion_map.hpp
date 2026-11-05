@@ -13,6 +13,7 @@ class DistortionMap {
  public:
   // Returns a CV_32F heatmap normalised to [0, 1], or an empty Mat when the
   // maps are empty.
+  static cv::Mat erp_stretch(int width, int height, double fov = 180);
   static cv::Mat compute(const ProjectionMaps& maps);
 };
 

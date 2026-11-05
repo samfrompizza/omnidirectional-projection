@@ -2,13 +2,15 @@
 #include <string>
 
 #include "app/config.hpp"
+#include "app/experiment.hpp"
+#include "calibration/calibration.hpp"
 #include "core/log.hpp"
 #include "ui/app.hpp"
 
 using omni::AppConfig;
-using omni::LogLevel;
 using omni::load_config;
 using omni::log;
+using omni::LogLevel;
 using omni::set_log_file;
 using omni::validate_config;
 
@@ -40,6 +42,26 @@ bool parse_args(int argc, char** argv, Args& args, std::string& error) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 3 && (std::string(argv[1]) == "--calibrate" ||
+                    std::string(argv[1]) == "--experiment")) {
+    std::string error;
+    bool ok = std::string(argv[1]) == "--calibrate"
+                  ? omni::run_calibration(argv[2], error)
+                  : omni::run_experiment(argv[2], error);
+    if (!ok) {
+      std::fprintf(stderr, "%s\n", error.c_str());
+      return 1;
+    }
+    return 0;
+  }
+  if (argc == 2 && std::string(argv[1]) == "--help") {
+    std::printf(
+        "Usage: omnidirectional_projection [--config profile.yaml] [--source "
+        "camera|video.mp4] [--log file]\n       omnidirectional_projection "
+        "--calibrate calibration.yaml\n       omnidirectional_projection "
+        "--experiment experiment.yaml\n");
+    return 0;
+  }
   Args args;
   std::string error;
   if (!parse_args(argc, argv, args, error)) {

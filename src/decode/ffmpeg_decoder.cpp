@@ -1,6 +1,7 @@
 #include "decode/ffmpeg_decoder.hpp"
 
 #include <algorithm>
+#include <chrono>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -14,13 +15,17 @@ extern "C" {
 namespace omni {
 namespace {
 
-constexpr int kMaxConsecutiveErrors = 30;
+int64_t clock_ns() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
 
 AVPixelFormat pick_hw_format(AVCodecContext* ctx,
                              const AVPixelFormat* formats) {
-  const auto wanted = static_cast<AVPixelFormat>(ctx->opaque != nullptr
-                                                     ? *static_cast<int*>(ctx->opaque)
-                                                     : AV_PIX_FMT_NONE);
+  const auto wanted = static_cast<AVPixelFormat>(
+      ctx->opaque != nullptr ? *static_cast<int*>(ctx->opaque)
+                             : AV_PIX_FMT_NONE);
   for (const AVPixelFormat* p = formats; *p != AV_PIX_FMT_NONE; ++p) {
     if (*p == wanted) {
       return *p;
@@ -47,9 +52,10 @@ bool FfmpegDecoder::open(bool h265, bool prefer_hw,
 
 bool FfmpegDecoder::open_hardware(bool h265, const std::string& vaapi_device) {
   const AVCodecID id = h265 ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264;
-  if (av_hwdevice_ctx_create(&hw_device_, AV_HWDEVICE_TYPE_VAAPI,
-                             vaapi_device.empty() ? nullptr : vaapi_device.c_str(),
-                             nullptr, 0) < 0) {
+  if (av_hwdevice_ctx_create(
+          &hw_device_, AV_HWDEVICE_TYPE_VAAPI,
+          vaapi_device.empty() ? nullptr : vaapi_device.c_str(), nullptr,
+          0) < 0) {
     log(LogLevel::Warn, "VAAPI device unavailable, using software decode");
     return false;
   }
@@ -71,6 +77,7 @@ bool FfmpegDecoder::open_hardware(bool h265, const std::string& vaapi_device) {
   codec_ctx_->get_format = pick_hw_format;
   codec_ctx_->hw_device_ctx = av_buffer_ref(hw_device_);
 
+  set_extradata();
   if (avcodec_open2(codec_ctx_, codec_, nullptr) < 0) {
     log(LogLevel::Warn, "VAAPI decoder failed to open, using software decode");
     close();
@@ -99,6 +106,7 @@ bool FfmpegDecoder::open_software(bool h265) {
     return false;
   }
 
+  set_extradata();
   if (avcodec_open2(codec_ctx_, codec_, nullptr) < 0) {
     log(LogLevel::Error, "software decoder failed to open");
     close();
@@ -140,6 +148,8 @@ void FfmpegDecoder::close() {
   codec_ = nullptr;
   hardware_ = false;
   consecutive_errors_ = 0;
+  ingress_by_pts_.clear();
+  pending_work_ns_ = 0;
   last_width_ = 0;
   last_height_ = 0;
 }
@@ -180,82 +190,144 @@ bool FfmpegDecoder::convert_to_bgr(AVFrame* source, Frame& out) {
   return true;
 }
 
-bool FfmpegDecoder::decode(const EncodedPacket& packet, Frame& out) {
-  if (codec_ctx_ == nullptr || parser_ == nullptr || packet_ == nullptr) {
-    return false;
-  }
-
-  const uint8_t* data = packet.data.data();
-  size_t remaining = packet.data.size();
-  bool produced = false;
-
-  while (remaining > 0) {
-    const int consumed = av_parser_parse2(
-        parser_, codec_ctx_, &packet_->data, &packet_->size, data,
-        static_cast<int>(remaining), AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
-    if (consumed < 0) {
-      ++consecutive_errors_;
-      return false;
-    }
-    data += consumed;
-    remaining -= static_cast<size_t>(consumed);
-
-    if (packet_->size == 0) {
-      continue;
-    }
-
-    if (avcodec_send_packet(codec_ctx_, packet_) < 0) {
-      ++consecutive_errors_;
-      if (consecutive_errors_ >= kMaxConsecutiveErrors) {
-        log(LogLevel::Warn, "too many decode errors, recreating decoder");
-        const bool was_hw = hardware_;
-        const bool was_h265 = h265_;
-        const bool force_sw = was_hw && hw_recreated_;
-        close();
-        open(was_h265, was_hw && !force_sw, vaapi_device_);
-        if (was_hw && !force_sw) {
-          hw_recreated_ = true;
-        } else if (force_sw) {
-          log(LogLevel::Warn,
-              "hardware decode failed repeatedly, switched to software");
-        }
-      }
-      return false;
-    }
-
-    while (true) {
-      const int result = avcodec_receive_frame(codec_ctx_, hw_frame_);
-      if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) {
-        break;
-      }
-      if (result < 0) {
-        ++consecutive_errors_;
-        return false;
-      }
-
-      consecutive_errors_ = 0;
-      AVFrame* display = hw_frame_;
-      if (hw_frame_->format == AV_PIX_FMT_VAAPI) {
-        if (av_hwframe_transfer_data(sw_frame_, hw_frame_, 0) < 0) {
-          log(LogLevel::Error, "hardware frame transfer failed");
-          av_frame_unref(hw_frame_);
-          return false;
-        }
-        display = sw_frame_;
-      }
-
-      if (convert_to_bgr(display, out)) {
-        out.capture_ts_ns = packet.ts_ns;
-        produced = true;
-      }
-      av_frame_unref(hw_frame_);
-      if (display == sw_frame_) {
-        av_frame_unref(sw_frame_);
-      }
+void FfmpegDecoder::set_extradata() {
+  codec_ctx_->pkt_timebase = AVRational{1, 1000000000};
+  if (!extradata_.empty()) {
+    codec_ctx_->extradata = static_cast<uint8_t*>(
+        av_mallocz(extradata_.size() + AV_INPUT_BUFFER_PADDING_SIZE));
+    if (codec_ctx_->extradata) {
+      std::copy(extradata_.begin(), extradata_.end(), codec_ctx_->extradata);
+      codec_ctx_->extradata_size = static_cast<int>(extradata_.size());
     }
   }
-
-  return produced;
+  sequence_ = 0;
 }
-
+int FfmpegDecoder::receive(Frame& out,
+                           const std::function<void(Frame&)>& callback) {
+  int count = 0;
+  for (;;) {
+    int r = avcodec_receive_frame(codec_ctx_, hw_frame_);
+    if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return count;
+    if (r < 0) {
+      ++consecutive_errors_;
+      return -1;
+    }
+    AVFrame* display = hw_frame_;
+    if (hw_frame_->format == AV_PIX_FMT_VAAPI) {
+      if (av_hwframe_transfer_data(sw_frame_, hw_frame_, 0) < 0) {
+        av_frame_unref(hw_frame_);
+        ++consecutive_errors_;
+        return -1;
+      }
+      display = sw_frame_;
+    }
+    bool ok = convert_to_bgr(display, out);
+    if (ok) {
+      out.capture_ts_ns = hw_frame_->best_effort_timestamp;
+      out.sdk_callback_timestamp = sdk_timestamp_;
+      out.pts_ns = out.capture_ts_ns;
+      out.seq = sequence_++;
+      out.stage_ts_ns[kStageSdk] = ingress_ns_;
+      auto entry = ingress_by_pts_.find(out.pts_ns);
+      if (entry != ingress_by_pts_.end()) {
+        out.stage_ts_ns[kStageSdk] = entry->second;
+        ingress_by_pts_.erase(entry);
+      }
+      out.decode_ns = pending_work_ns_ + clock_ns() - work_start_ns_;
+      pending_work_ns_ = 0;
+      callback(out);
+      work_start_ns_ = clock_ns();
+      ++count;
+      consecutive_errors_ = 0;
+    }
+    av_frame_unref(hw_frame_);
+    if (display == sw_frame_) av_frame_unref(sw_frame_);
+    if (!ok) return -1;
+  }
+}
+int FfmpegDecoder::send(const uint8_t* data, int size, int64_t pts, int64_t dts,
+                        Frame& out, const std::function<void(Frame&)>& cb) {
+  av_packet_unref(packet_);
+  if (data && size > 0) {
+    if (av_new_packet(packet_, size) < 0) return -1;
+    std::copy(data, data + size, packet_->data);
+    packet_->pts = pts;
+    packet_->dts = dts;
+  }
+  int count = 0, r = avcodec_send_packet(codec_ctx_, data ? packet_ : nullptr);
+  if (r == AVERROR(EAGAIN)) {
+    int n = receive(out, cb);
+    if (n < 0) return -1;
+    count += n;
+    r = avcodec_send_packet(codec_ctx_, data ? packet_ : nullptr);
+  }
+  if (r < 0 && r != AVERROR_EOF) {
+    ++consecutive_errors_;
+    return -1;
+  }
+  int n = receive(out, cb);
+  return n < 0 ? -1 : count + n;
+}
+int FfmpegDecoder::process(const EncodedPacket* input, Frame& out,
+                           const std::function<void(Frame&)>& cb) {
+  work_start_ns_ = clock_ns();
+  struct Budget {
+    int64_t& pending;
+    int64_t& start;
+    ~Budget() { pending += clock_ns() - start; }
+  } budget{pending_work_ns_, work_start_ns_};
+  if (!codec_ctx_ || !parser_) return -1;
+  if (input && input->discontinuity) {
+    avcodec_flush_buffers(codec_ctx_);
+    reset_parser();
+  }
+  if (input) {
+    ingress_ns_ = input->ingress_ns;
+    if (!input->complete) sdk_timestamp_ = input->ts_ns;
+    if (input->complete && input->ts_ns != INT64_MIN) {
+      ingress_by_pts_[input->ts_ns] = input->ingress_ns;
+      if (ingress_by_pts_.size() > 512)
+        ingress_by_pts_.erase(ingress_by_pts_.begin());
+    }
+  }
+  if (!input) {
+    uint8_t* data = nullptr;
+    int size = 0;
+    av_parser_parse2(parser_, codec_ctx_, &data, &size, nullptr, 0,
+                     AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
+    int n = 0;
+    if (size) {
+      n = send(data, size, AV_NOPTS_VALUE, AV_NOPTS_VALUE, out, cb);
+      if (n < 0) return -1;
+    }
+    int tail = send(nullptr, 0, 0, 0, out, cb);
+    return tail < 0 ? -1 : n + tail;
+  }
+  if (input->complete)
+    return send(input->data.data(), static_cast<int>(input->data.size()),
+                input->ts_ns, input->dts_ns, out, cb);
+  // Parser input must include FFmpeg's zero padding, even for SDK-owned chunks.
+  std::vector<uint8_t> padded = input->data;
+  padded.resize(padded.size() + AV_INPUT_BUFFER_PADDING_SIZE, 0);
+  const uint8_t* begin = padded.data();
+  int remaining = static_cast<int>(input->data.size()), count = 0;
+  while (remaining > 0) {
+    uint8_t* data = nullptr;
+    int size = 0;
+    int used = av_parser_parse2(parser_, codec_ctx_, &data, &size, begin,
+                                remaining, AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
+    if (used < 0 || (used == 0 && size == 0)) return -1;
+    begin += used;
+    remaining -= used;
+    if (size) {
+      int n = send(data, size, parser_->pts, parser_->dts, out, cb);
+      if (n < 0) return -1;
+      count += n;
+    }
+  }
+  return count;
+}
+bool FfmpegDecoder::decode(const EncodedPacket& packet, Frame& out) {
+  return process(&packet, out, [](Frame&) {}) > 0;
+}
 }  // namespace omni

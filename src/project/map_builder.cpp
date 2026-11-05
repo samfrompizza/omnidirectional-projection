@@ -1,164 +1,60 @@
 #include "project/map_builder.hpp"
 
 #include <algorithm>
-#include <cmath>
 
-#include <Eigen/Core>
-
+#include "geometry/coordinates.hpp"
 #include "geometry/equidistant_model.hpp"
-
+#include "geometry/polynomial_model.hpp"
 namespace omni {
-namespace {
-
-constexpr double kPi = 3.14159265358979323846;
-
-double deg_to_rad(double deg) { return deg * kPi / 180.0; }
-
-// Rotation applied to the body-frame ray before it is mapped onto the lenses.
-// Order: yaw about the body Y axis, then pitch about X, then roll about Z.
-Eigen::Matrix3d rotation_matrix(double yaw_deg, double pitch_deg,
-                                double roll_deg) {
-  const double y = deg_to_rad(yaw_deg);
-  const double p = deg_to_rad(pitch_deg);
-  const double r = deg_to_rad(roll_deg);
-
-  Eigen::Matrix3d ry;
-  ry << std::cos(y), 0.0, std::sin(y), 0.0, 1.0, 0.0, -std::sin(y), 0.0,
-      std::cos(y);
-
-  Eigen::Matrix3d rx;
-  rx << 1.0, 0.0, 0.0, 0.0, std::cos(p), -std::sin(p), 0.0, std::sin(p),
-      std::cos(p);
-
-  Eigen::Matrix3d rz;
-  rz << std::cos(r), -std::sin(r), 0.0, std::sin(r), std::cos(r), 0.0, 0.0,
-      0.0, 1.0;
-
-  return rz * rx * ry;
-}
-
-// Unit ray for an ERP output pixel, expressed in the camera body frame.
-//
-// ERP frame: +Z forward (image center), +X right, +Y up. Body frame: +X along
-// the front lens axis, +Y left, +Z down. The conversion is the same one used
-// by EquirectangularCamera: ray_body = (ray_erp.z, -ray_erp.x, -ray_erp.y).
-Eigen::Vector3d erp_ray(int x, int y, int width, int height, double fov_rad) {
-  const double lon = (static_cast<double>(x) / width) * 2.0 * kPi - kPi;
-  const double lat =
-      (static_cast<double>(y) / height) * fov_rad - fov_rad / 2.0;
-  const double cos_lat = std::cos(lat);
-  return Eigen::Vector3d(cos_lat * std::cos(lon), -cos_lat * std::sin(lon),
-                         -std::sin(lat));
-}
-
-// Body ray to lens optical frame (Z along the optical axis, X right, Y down).
-Eigen::Vector3d body_to_optical(const Eigen::Vector3d& ray, bool front) {
-  if (front) {
-    return Eigen::Vector3d(-ray.y(), -ray.z(), ray.x());
-  }
-  return Eigen::Vector3d(ray.y(), -ray.z(), -ray.x());
-}
-
-// Rotation of the rear-lens pose, in the ERP frame: Rz(yaw)·Ry(pitch)·Rx(roll)
-// applied to the ERP-frame ray, matching the insta360_ros_driver convention
-// (rotation_deg = [roll, pitch, yaw]).
-Eigen::Matrix3d extrinsic_rotation(const LensRig& rig) {
-  const double r = deg_to_rad(rig.rear_rotation_deg[0]);  // roll  about X
-  const double p = deg_to_rad(rig.rear_rotation_deg[1]);  // pitch about Y
-  const double y = deg_to_rad(rig.rear_rotation_deg[2]);  // yaw   about Z
-
-  Eigen::Matrix3d rx;
-  rx << 1.0, 0.0, 0.0, 0.0, std::cos(r), -std::sin(r), 0.0, std::sin(r),
-      std::cos(r);
-  Eigen::Matrix3d ry;
-  ry << std::cos(p), 0.0, std::sin(p), 0.0, 1.0, 0.0, -std::sin(p), 0.0,
-      std::cos(p);
-  Eigen::Matrix3d rz;
-  rz << std::cos(y), -std::sin(y), 0.0, std::sin(y), std::cos(y), 0.0, 0.0,
-      0.0, 1.0;
-
-  return rz * ry * rx;
-}
-
-// Transforms a body-frame ray into the rear lens's optical frame, accounting
-// for the rear-lens extrinsics (pose offset from the ideal coaxial rear lens).
-Eigen::Vector3d rear_extrinsic_optical(const Eigen::Vector3d& ray_body,
-                                       const LensRig& rig) {
-  // ERP-frame ray (X right, Y up, Z forward), the inverse of erp_ray.
-  const Eigen::Vector3d point(-ray_body.y(), -ray_body.z(), ray_body.x());
-  // Rotate then translate. The translation is a parallax shift added to the
-  // unit direction (as in insta360_ros_driver: transformed = R * point + t).
-  const Eigen::Vector3d v =
-      extrinsic_rotation(rig) * point +
-      Eigen::Vector3d(rig.rear_translation[0], rig.rear_translation[1],
-                      rig.rear_translation[2]);
-  // insta360_ros_driver maps (X_back, Y_back, Z_back) = (-v.x, v.y, v.z); our
-  // rear optical frame is that with the optical axis flipped to +Z (matching
-  // body_to_optical(rear) = (ray.y, -ray.z, -ray.x)).
-  return Eigen::Vector3d(-v.x(), v.y(), -v.z());
-}
-
-double smoothstep(double edge0, double edge1, double x) {
-  if (edge1 <= edge0) {
-    return x >= edge1 ? 1.0 : 0.0;
-  }
-  const double t = std::clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
-  return t * t * (3.0 - 2.0 * t);
-}
-
-}  // namespace
-
-ProjectionMaps MapBuilder::build(const ProjectionParams& params,
+ProjectionMaps MapBuilder::build(const ProjectionParams& p,
                                  const LensRig& rig) {
-  ProjectionMaps maps;
-  maps.out_width = params.out_width;
-  maps.out_height = params.out_height;
-  maps.front_x.create(params.out_height, params.out_width, CV_32F);
-  maps.front_y.create(params.out_height, params.out_width, CV_32F);
-  maps.rear_x.create(params.out_height, params.out_width, CV_32F);
-  maps.rear_y.create(params.out_height, params.out_width, CV_32F);
-  maps.weight.create(params.out_height, params.out_width, CV_32F);
-
-  const Eigen::Matrix3d rotation =
-      params.type == ProjectionType::DynamicErp
-          ? rotation_matrix(params.yaw_deg, params.pitch_deg, params.roll_deg)
+  ProjectionMaps m;
+  m.out_width = p.out_width;
+  m.out_height = p.out_height;
+  for (cv::Mat* a : {&m.front_x, &m.front_y, &m.rear_x, &m.rear_y, &m.weight})
+    a->create(p.out_height, p.out_width, CV_32F);
+  m.front_valid = cv::Mat::zeros(p.out_height, p.out_width, CV_8U);
+  m.rear_valid = m.front_valid.clone();
+  const Eigen::Matrix3d rot =
+      p.type == ProjectionType::DynamicErp
+          ? view_rotation(p.yaw_deg, p.pitch_deg, p.roll_deg)
           : Eigen::Matrix3d::Identity();
-
-  const insta360_geometry::EquidistantModel model;
-  const double feather = std::max(1e-4, deg_to_rad(params.seam_feather_deg));
-  const double fov_rad =
-      std::clamp(deg_to_rad(params.fov_deg), deg_to_rad(1.0), kPi);
-
-  for (int y = 0; y < params.out_height; ++y) {
-    float* fx = maps.front_x.ptr<float>(y);
-    float* fy = maps.front_y.ptr<float>(y);
-    float* rx = maps.rear_x.ptr<float>(y);
-    float* ry = maps.rear_y.ptr<float>(y);
-    float* w = maps.weight.ptr<float>(y);
-
-    for (int x = 0; x < params.out_width; ++x) {
-      const Eigen::Vector3d ray_body =
-          rotation * erp_ray(x, y, params.out_width, params.out_height, fov_rad);
-
-      const Eigen::Vector3d front_optical = body_to_optical(ray_body, true);
-      const Eigen::Vector3d rear_optical = rear_extrinsic_optical(ray_body, rig);
-
-      const auto front_px = model.rayToPixel(front_optical, rig.front);
-      const auto rear_px = model.rayToPixel(rear_optical, rig.rear);
-
-      fx[x] = front_px ? static_cast<float>(front_px->x) : -1.0f;
-      fy[x] = front_px ? static_cast<float>(front_px->y) : -1.0f;
-      rx[x] = rear_px ? static_cast<float>(rear_px->x) : -1.0f;
-      ry[x] = rear_px ? static_cast<float>(rear_px->y) : -1.0f;
-
-      // ray_body.x() is the component along the front lens axis.
-      w[x] = static_cast<float>(smoothstep(-feather, feather, ray_body.x()));
+  const Eigen::Matrix3d rear = rear_to_front(rig.rear_rotation_deg).transpose();
+  insta360_geometry::PolynomialModel poly;
+  insta360_geometry::EquidistantModel eq;
+  const insta360_geometry::FisheyeModel& model =
+      rig.model == "polynomial"
+          ? static_cast<const insta360_geometry::FisheyeModel&>(poly)
+          : eq;
+  auto valid = [&](const std::optional<cv::Point2d>& q) {
+    return q && std::isfinite(q->x) && std::isfinite(q->y) && q->x >= 0 &&
+           q->y >= 0 && q->x <= rig.half_width - 1 &&
+           q->y <= rig.half_height - 1;
+  };
+  const double e =
+      std::sin(std::clamp(p.seam_feather_deg, 0.0, 45.0) * kPi / 180);
+  for (int y = 0; y < p.out_height; ++y)
+    for (int x = 0; x < p.out_width; ++x) {
+      Eigen::Vector3d ray =
+          rot * erp_ray(x, y, p.out_width, p.out_height, p.fov_deg);
+      auto f = model.rayToPixel(ray, rig.front),
+           r = model.rayToPixel(rear * ray, rig.rear);
+      bool vf = valid(f), vr = valid(r);
+      m.front_valid.at<uint8_t>(y, x) = vf ? 255 : 0;
+      m.rear_valid.at<uint8_t>(y, x) = vr ? 255 : 0;
+      m.front_x.at<float>(y, x) = vf ? f->x : -1;
+      m.front_y.at<float>(y, x) = vf ? f->y : -1;
+      m.rear_x.at<float>(y, x) = vr ? r->x : -1;
+      m.rear_y.at<float>(y, x) = vr ? r->y : -1;
+      double w = e > 0 ? std::clamp((ray.z() + e) / (2 * e), 0.0, 1.0)
+                       : (ray.z() >= 0 ? 1.0 : 0.0);
+      w = w * w * (3 - 2 * w);
+      if (vf && !vr) w = 1;
+      if (!vf) w = 0;
+      m.weight.at<float>(y, x) = w;
     }
-  }
-
-  return maps;
+  return m;
 }
-
 bool MapBuilder::same_params(const ProjectionParams& a,
                              const ProjectionParams& b) {
   return a.type == b.type && a.yaw_deg == b.yaw_deg &&
@@ -167,5 +63,4 @@ bool MapBuilder::same_params(const ProjectionParams& a,
          a.out_height == b.out_height &&
          a.seam_feather_deg == b.seam_feather_deg;
 }
-
 }  // namespace omni

@@ -1,24 +1,21 @@
 #pragma once
-
+#include <functional>
 #include <string>
+#include <vector>
 
 #include "core/frame.hpp"
-
 namespace omni {
-
-// Turns compressed packets into BGR24 frames written into a pool slot.
 class IDecoder {
  public:
   virtual ~IDecoder() = default;
-
-  virtual bool open(bool h265, bool prefer_hw,
-                    const std::string& vaapi_device = "/dev/dri/renderD128") = 0;
+  virtual void configure(const std::vector<uint8_t>&) = 0;
+  virtual bool open(bool, bool, const std::string& = "/dev/dri/renderD128") = 0;
   virtual void close() = 0;
-
-  // Returns true when a frame was produced. The caller owns the slot.
-  virtual bool decode(const EncodedPacket& packet, Frame& out) = 0;
-
+  virtual bool decode(const EncodedPacket&, Frame&) = 0;
+  // null packet drains the parser and delayed codec frames. Callback sees every
+  // output.
+  virtual int process(const EncodedPacket*, Frame&,
+                      const std::function<void(Frame&)>&) = 0;
   virtual bool hardware() const = 0;
 };
-
 }  // namespace omni

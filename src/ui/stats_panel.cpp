@@ -16,7 +16,13 @@ std::string format_latency(int64_t ns) {
 void draw_stats(const PipelineStats& stats) {
   ImGui::Separator();
   ImGui::Text("Stats");
-  ImGui::Text("fps: %.1f", stats.fps);
+  ImGui::Text("fps decoded / processed / shown: %.1f / %.1f / %.1f", stats.fps,
+              stats.processed_fps, stats.presented_fps);
+  ImGui::Text("frames %llu / %llu / %llu, cycle %llu",
+              static_cast<unsigned long long>(stats.decoded),
+              static_cast<unsigned long long>(stats.processed),
+              static_cast<unsigned long long>(stats.presented),
+              static_cast<unsigned long long>(stats.cycle));
   ImGui::Text("decoder: %s", stats.hardware_decoder ? "VAAPI" : "SW");
 
   if (ImGui::BeginTable("latency", 3,
@@ -31,6 +37,8 @@ void draw_stats(const PipelineStats& stats) {
       int64_t p50;
       int64_t p95;
     } rows[] = {
+        {"queue", stats.queue_p50_ns, stats.queue_p95_ns},
+        {"map rebuild", stats.rebuild_p50_ns, stats.rebuild_p95_ns},
         {"decode", stats.decode_p50_ns, stats.decode_p95_ns},
         {"project", stats.project_p50_ns, stats.project_p95_ns},
         {"upload", stats.upload_p50_ns, stats.upload_p95_ns},
@@ -50,7 +58,7 @@ void draw_stats(const PipelineStats& stats) {
   }
 
   ImGui::Text("dropped packets: %zu", stats.dropped_packets);
-  ImGui::Text("dropped frames: %zu", stats.dropped_frames);
+  ImGui::Text("dropped decoded/results: %zu", stats.dropped_frames);
   ImGui::Text("dropped pool: %zu", stats.dropped_pool);
 }
 

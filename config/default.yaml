@@ -1,34 +1,37 @@
+schema_version: 2
+coordinates: optical_x_right_y_down_z_forward
 source:
-  type: camera            # camera | file
-  file: ""                # path, if type: file
-  resolution: 1920x960    # 3840x1920 | 2560x1280 | 2240x1120 | 1920x960
+  type: camera
+  file: ""
+  resolution: 1920x960
   bitrate: 524288
-
+  loop: true
 decode:
-  prefer_hw: true         # VAAPI, else software
+  prefer_hw: true
   vaapi_device: /dev/dri/renderD128
-
 lens:
-  front: { fx: 480.0, fy: 480.0, cx: 480.0, cy: 480.0 }
-  rear:  { fx: 480.0, fy: 480.0, cx: 480.0, cy: 480.0 }
-  model: equidistant      # equidistant | kannala_brandt (later)
-  rotate_halves: true     # 90-deg rotation of halves (as in old driver)
+  model: equidistant
+  half_width: 960
+  half_height: 960
   crop_size: 960
-
-extrinsics:               # rear lens pose relative to front lens
-  translation: [0.0, 0.0, -0.105]
-  rotation_deg: [-0.5, 0.0, 1.1]
-
+  rotate_halves: true
+  front: {fx: 305.577490736439, fy: 305.577490736439, cx: 480, cy: 480, fov_deg: 180, k: [0, 0, 0, 0]}
+  rear: {fx: 305.577490736439, fy: 305.577490736439, cx: 480, cy: 480, fov_deg: 180, k: [0, 0, 0, 0]}
+calibration:
+  intrinsics_calibrated: false
+  rotation_calibrated: false
+extrinsics:
+  rotation_deg: [0, 0, 0] # roll Z, pitch X, yaw Y; correction before ideal Ry(pi)
+  translation: [0, 0, 0] # metadata only, metres
 projection:
-  type: erp               # erp | dynamic_erp
-  yaw: 0.0
-  pitch: 0.0
-  roll: 0.0
-  fov: 180.0
+  type: erp
+  yaw: 0
+  pitch: 0
+  roll: 0
+  fov: 180
   out_width: 1920
   out_height: 960
-  seam_feather_deg: 3.0
-
+  seam_feather_deg: 3
 ui:
-  view: raw               # raw | erp | dynamic_erp | distortion
-  zoom: 1.0
+  view: raw
+  zoom: 1

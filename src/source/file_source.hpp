@@ -24,12 +24,14 @@ class FileSource : public IFrameSource {
   void stop() override;
   bool pollEncoded(EncodedPacket& out) override;
   SourceInfo info() const override;
+  SourceStatus status() const override { return status_; }
 
  private:
   AVFormatContext* format_ = nullptr;
   int stream_index_ = -1;
   SourceInfo info_;
   bool eof_ = false;
+  SourceStatus status_ = SourceStatus::Again;
 };
 
 }  // namespace omni

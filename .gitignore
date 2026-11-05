@@ -3,3 +3,6 @@ compile_commands.json
 *.log
 imgui.ini
 screenshots/
+data/
+results/
+build-file/

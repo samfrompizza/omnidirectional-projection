@@ -1,401 +1,494 @@
 #include "app/pipeline.hpp"
 
 #include <chrono>
+#include <cstring>
 
 #include "core/log.hpp"
 #include "decode/ffmpeg_decoder.hpp"
-#include "project/erp_projector.hpp"
 #include "source/camera_source.hpp"
 #include "source/file_source.hpp"
-
 namespace omni {
 namespace {
-
 int64_t now_ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
              std::chrono::steady_clock::now().time_since_epoch())
       .count();
 }
-
-void resolution_size(const std::string& name, int& width, int& height) {
-  if (name == "3840x1920") {
-    width = 3840;
-    height = 1920;
-  } else if (name == "2560x1280") {
-    width = 2560;
-    height = 1280;
-  } else if (name == "2240x1120") {
-    width = 2240;
-    height = 1120;
-  } else {
-    width = 1920;
-    height = 960;
-  }
-}
-
+std::atomic<uint64_t> sessions{0};
 }  // namespace
-
-Pipeline::Pipeline()
-    : decoded_pool_(12, 1920, 960, PixelFormat::BGR24),
-      projected_pool_(12, 1920, 960, PixelFormat::BGR24) {}
-
 Pipeline::~Pipeline() { stop(); }
-
-bool Pipeline::start(const AppConfig& config, std::string& error) {
+void Pipeline::state(const std::string& value) {
+  std::lock_guard<std::mutex> l(stats_mutex_);
+  counters_.state = value;
+}
+bool Pipeline::start(const AppConfig& c, std::string& error) {
   stop();
-
-  int width = 0;
-  int height = 0;
-  resolution_size(config.source.resolution, width, height);
-
-  if (config.source.file.empty()) {
-    source_ = std::make_unique<CameraSource>();
-  } else {
-    source_ = std::make_unique<FileSource>();
-  }
-
-  if (!source_->start(config.source)) {
-    error = source_->info().reason.empty() ? "source failed to start"
-                                           : source_->info().reason;
-    source_.reset();
-    return false;
-  }
-
-  const SourceInfo info = source_->info();
-  if (info.width > 0 && info.height > 0) {
-    width = info.width;
-    height = info.height;
-  }
-
-  decoded_pool_ = FramePool(12, width, height, PixelFormat::BGR24);
-  projected_pool_ = FramePool(12, config.projection.out_width,
-                              config.projection.out_height,
-                              PixelFormat::BGR24);
-
-  decoder_ = std::make_unique<FfmpegDecoder>();
-  if (!decoder_->open(info.h265, config.prefer_hw, config.vaapi_device)) {
-    error = "decoder failed to open";
-    source_->stop();
-    source_.reset();
-    decoder_.reset();
-    return false;
-  }
-  hardware_ = decoder_->hardware();
-
-  projector_ = std::make_unique<ErpProjector>();
-  LensRig rig = config.rig;
-  rig.half_width = width / 2;
-  rig.half_height = height;
-  // Equidistant fisheye: the full 180-degree hemisphere is inscribed in each
-  // square half, so the image circle radius is R = half_width / 2. With the
-  // equidistant model r = f * theta, the focal length is f = R / (pi/2)
-  // = half_width / pi. The config's hardcoded fx/fy (480) treated the radius
-  // as the focal length, so only the central ~57 deg of each hemisphere was
-  // projected and the ERP rendered as three fisheye discs on black.
-  const double kPi = 3.14159265358979323846;
-  const double f = rig.half_width / kPi;
-  rig.front.fx = rig.front.fy = f;
-  rig.rear.fx = rig.rear.fy = f;
-  rig.front.cx = rig.front.cy = rig.half_width / 2.0;
-  rig.rear.cx = rig.rear.cy = rig.half_height / 2.0;
-  // Rear-lens extrinsics: pose offset of the rear lens relative to the front
-  // (rotation [roll, pitch, yaw] + translation), from the config's extrinsics
-  // section (insta360_ros_driver calibration: [-0.5, 0, 1.1] deg, [0,0,-0.105] m).
-  for (int i = 0; i < 3; ++i) {
-    rig.rear_rotation_deg[i] = config.extrinsics_rotation_deg[i];
-    rig.rear_translation[i] = config.extrinsics_translation[i];
-  }
-  projector_->set_rig(rig);
-  {
-    std::lock_guard<std::mutex> lock(rig_mutex_);
-    rig_ = rig;
-  }
-  rig_dirty_.store(false, std::memory_order_relaxed);
-
-  {
-    std::lock_guard<std::mutex> lock(params_mutex_);
-    params_ = config.projection;
-  }
-
-  rotate_halves_ = config.rotate_halves;
-  if (config.crop_size != 960) {
-    log(LogLevel::Warn, "crop_size is not yet wired (deferred)");
-  }
-
-  running_.store(true);
-  decode_thread_ = std::thread(&Pipeline::decode_loop, this);
-  project_thread_ = std::thread(&Pipeline::project_loop, this);
-  log(LogLevel::Info, "pipeline started");
-  return true;
-}
-
-void Pipeline::stop() {
-  if (!running_.exchange(false)) {
-    if (source_) {
+  try {
+    if (!validate_config(c, error)) return false;
+    config_ = c;
+    source_ = c.source.file.empty()
+                  ? std::unique_ptr<IFrameSource>(new CameraSource)
+                  : std::unique_ptr<IFrameSource>(new FileSource);
+    if (!source_->start(c.source)) {
+      error = source_->info().reason;
+      state(error);
+      source_.reset();
+      return false;
+    }
+    source_info_ = source_->info();
+    if (!resolve_rig(c, source_info_.width, source_info_.height, rig_, error)) {
       source_->stop();
+      state(error);
+      return false;
     }
-    return;
-  }
-  if (decode_thread_.joinable()) {
-    decode_thread_.join();
-  }
-  if (project_thread_.joinable()) {
-    project_thread_.join();
-  }
-  if (source_) {
-    source_->stop();
-  }
-  if (decoder_) {
-    decoder_->close();
-  }
-
-  // Drain any decoded slots the project thread did not consume and release
-  // the newest projected slot, so a later restart starts from a clean state
-  // (stale indices in decoded_ready_ would otherwise be re-read against the
-  // freshly reassigned pool on the next start()).
-  int slot = -1;
-  while (decoded_ready_.pop(slot)) {
-    decoded_pool_.release(slot);
-  }
-  decoded_ready_.clear();
-  const int latest = latest_slot_.exchange(-1);
-  if (latest >= 0) {
-    projected_pool_.release(latest);
-  }
-
-  {
-    std::lock_guard<std::mutex> lock(stats_mutex_);
-    decode_timer_.reset();
-    project_timer_.reset();
-    total_timer_.reset();
-    upload_timer_.reset();
-    render_timer_.reset();
-    fps_ = 0.0;
-  }
-
-  projected_consumed_.store(true, std::memory_order_relaxed);
-  dropped_projected_.store(0, std::memory_order_relaxed);
-  dropped_pool_.store(0, std::memory_order_relaxed);
-}
-
-void Pipeline::decode_loop() {
-  EncodedPacket packet;
-  int frames_in_window = 0;
-  int64_t window_start_ns = now_ns();
-
-  while (running_.load()) {
-    if (!source_->pollEncoded(packet)) {
-      std::this_thread::sleep_for(std::chrono::microseconds(200));
-      continue;
+    decoded_pool_ = std::make_shared<FramePool>(
+        12, source_info_.width, source_info_.height, PixelFormat::BGR24);
+    projected_pool_ = std::make_shared<FramePool>(
+        4, c.projection.out_width, c.projection.out_height, PixelFormat::BGR24);
+    decoder_ = std::make_unique<FfmpegDecoder>();
+    decoder_->configure(source_info_.extradata);
+    if (!decoder_->open(source_info_.h265, c.prefer_hw, c.vaapi_device)) {
+      error = "decoder failed to open";
+      source_->stop();
+      state(error);
+      return false;
     }
-
-    const int slot = decoded_pool_.acquire();
-    if (slot < 0) {
-      dropped_pool_.fetch_add(1, std::memory_order_relaxed);
-      continue;
-    }
-
-    Frame& frame = decoded_pool_.at(slot);
-    const int64_t start_ns = now_ns();
-    if (!decoder_->decode(packet, frame)) {
-      decoded_pool_.release(slot);
-      continue;
-    }
-
-    if (rotate_halves_ && frame.width >= 2) {
-      const int half = frame.width / 2;
-      cv::Mat src(frame.height, frame.width, CV_8UC3, frame.data, frame.stride);
-      cv::Mat front, back, combined;
-      cv::transpose(src(cv::Rect(0, 0, half, frame.height)), front);
-      cv::flip(front, front, 1);  // left half: 90 deg clockwise
-      cv::transpose(src(cv::Rect(half, 0, half, frame.height)), back);
-      cv::flip(back, back, 0);  // right half: 90 deg counter-clockwise
-      cv::hconcat(front, back, combined);
-      combined.copyTo(src);
-    }
-
-    frame.stage_ts_ns[kStageSdk] = start_ns;
-    frame.stage_ts_ns[kStageDecode] = now_ns();
+    projector_ = std::make_unique<ErpProjector>();
+    projector_->set_rig(rig_);
+    rig_dirty_ = false;
     {
-      std::lock_guard<std::mutex> lock(stats_mutex_);
-      decode_timer_.add(frame.stage_ts_ns[kStageDecode] - start_ns);
+      std::lock_guard<std::mutex> l(params_mutex_);
+      params_ = c.projection;
     }
-
-    if (!decoded_ready_.push(slot)) {
-      decoded_pool_.release(slot);
-    } else if (raw_view_enabled_.load(std::memory_order_relaxed)) {
-      std::lock_guard<std::mutex> lock(raw_mutex_);
-      raw_view_ =
-          cv::Mat(frame.height, frame.width, CV_8UC3, frame.data, frame.stride)
-              .clone();
+    {
+      std::lock_guard<std::mutex> l(stats_mutex_);
+      counters_ = {};
+      counters_.state = "Running";
+      decode_timer_.reset();
+      project_timer_.reset();
+      total_timer_.reset();
+      upload_timer_.reset();
+      render_timer_.reset();
+      rebuild_timer_.reset();
+      queue_timer_.reset();
     }
+    {
+      std::lock_guard<std::mutex> l(raw_mutex_);
+      raw_view_.release();
+    }
+    session_ = ++sessions;
+    cycle_ = 0;
+    params_version_ = 0;
+    paused_ = false;
+    steps_ = 0;
+    loop_ = c.source.loop;
+    decode_done_ = false;
+    start_ns_ = now_ns();
+    running_ = true;
+    decode_thread_ = std::thread(&Pipeline::decode_loop, this);
+    project_thread_ = std::thread(&Pipeline::project_loop, this);
+    return true;
+  } catch (const std::exception& e) {
+    error = e.what();
+    stop();
+    state(error);
+    return false;
+  }
+}
+void Pipeline::stop() {
+  running_ = false;
+  control_cv_.notify_all();
+  queue_cv_.notify_all();
+  if (decode_thread_.joinable()) decode_thread_.join();
+  if (project_thread_.joinable()) project_thread_.join();
+  if (source_) source_->stop();
+  if (decoder_) decoder_->close();
+  {
+    std::lock_guard<std::mutex> l(queue_mutex_);
+    decoded_ready_.clear();
+    newest_.reset();
+  }
+  state("Stopped");
+}
+void Pipeline::set_paused(bool value) {
+  {
+    std::lock_guard<std::mutex> l(control_mutex_);
+    paused_ = value;
+    steps_ = 0;
+    playback_start_ = 0;
+    first_pts_ = INT64_MIN;
+  }
+  control_cv_.notify_all();
+}
+void Pipeline::step() {
+  std::lock_guard<std::mutex> l(control_mutex_);
+  paused_ = true;
+  ++steps_;
+  control_cv_.notify_all();
+}
+bool Pipeline::wait_playback(int64_t pts, uint64_t index) {
+  std::unique_lock<std::mutex> l(control_mutex_);
+  control_cv_.wait(l, [&] { return !running_ || !paused_ || steps_ > 0; });
+  if (!running_) return false;
+  if (paused_) {
+    --steps_;
+    return true;
+  }
+  int64_t t = pts == INT64_MIN
+                  ? static_cast<int64_t>(index * 1e9 / source_info_.fps)
+                  : pts;
+  if (playback_start_ == 0) {
+    playback_start_ = now_ns();
+    first_pts_ = t;
+  }
+  int64_t due = playback_start_ + std::max<int64_t>(0, t - first_pts_);
+  while (running_ && !paused_ && now_ns() < due)
+    control_cv_.wait_for(l, std::chrono::milliseconds(2));
+  if (paused_) {
+    l.unlock();
+    return wait_playback(pts, index);
+  }
+  return running_;
+}
+void Pipeline::decode_loop() {
+  try {
+    FramePool scratch(1, source_info_.width, source_info_.height,
+                      PixelFormat::BGR24);
+    Frame& frame = scratch.at(0);
+    unsigned failures = 0;
+    bool hw_retried = false;
+    int64_t check = 0;
+    do {
+      uint64_t index = 0;
+      {
+        std::lock_guard<std::mutex> l(control_mutex_);
+        playback_start_ = 0;
+        first_pts_ = INT64_MIN;
+      }
+      bool cancelled = false;
+      auto output = [&](Frame& f) {
+        if (!running_) {
+          cancelled = true;
+          return;
+        }
+        if (!config_.source.file.empty() && !wait_playback(f.pts_ns, index)) {
+          cancelled = true;
+          return;
+        }
+        const int64_t prep = now_ns();
+        cv::Mat image(f.height, f.width, CV_8UC3, f.data, f.stride);
+        prepare_halves(image, config_.rotate_halves);
+        f.prepare_ns = now_ns() - prep;
+        int slot = decoded_pool_->acquire();
+        {
+          std::lock_guard<std::mutex> l(stats_mutex_);
+          ++counters_.decoded;
+          counters_.cycle = cycle_;
+          counters_.hardware_decoder = decoder_->hardware();
+          decode_timer_.add(f.decode_ns);
+          if (slot < 0) ++counters_.dropped_pool;
+        }
+        if (slot >= 0) {
+          FrameLease lease(decoded_pool_, slot);
+          auto& dest = lease.frame();
+          uint8_t* data = dest.data;
+          int stride = dest.stride;
+          dest = f;
+          dest.data = data;
+          dest.stride = stride;
+          dest.session = session_;
+          dest.cycle = cycle_;
+          dest.source_index = index;
+          dest.seq = counters_.decoded;
+          dest.stage_ts_ns[kStageDecode] = now_ns();
+          std::memcpy(dest.data, f.data,
+                      static_cast<size_t>(f.stride) * f.height);
+          std::lock_guard<std::mutex> l(queue_mutex_);
+          if (decoded_ready_.size() >= 8) {
+            decoded_ready_.pop_front();
+            std::lock_guard<std::mutex> s(stats_mutex_);
+            ++counters_.dropped_frames;
+          }
+          decoded_ready_.push_back(std::move(lease));
+          queue_cv_.notify_one();
+        }
+        ++index;
+      };
+      EncodedPacket packet;
+      while (running_) {
+        if (config_.source.file.empty() && now_ns() - check > 1000000000LL) {
+          check = now_ns();
+          auto info = source_->info();
+          if (!info.connected) {
+            state(info.reason);
+            cancelled = true;
+            break;
+          }
+        }
+        if (!source_->pollEncoded(packet)) {
+          if (!config_.source.file.empty()) {
+            if (source_->status() == SourceStatus::Error) {
+              state(source_->info().reason);
+              cancelled = true;
+            }
+            break;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          continue;
+        }
+        frame.stage_ts_ns[kStageDecode] = now_ns();
+        int n = decoder_->process(&packet, frame, output);
+        if (n < 0) {
+          ++failures;
+          if (!config_.source.file.empty()) {
+            state("File decode error");
+            cancelled = true;
+            break;
+          }
+          if (failures >= 30) {
+            bool hw = decoder_->hardware() && !hw_retried;
+            hw_retried = true;
+            decoder_->close();
+            decoder_->configure(source_info_.extradata);
+            if (!decoder_->open(source_info_.h265, hw, config_.vaapi_device)) {
+              state("Decoder recovery failed");
+              cancelled = true;
+              break;
+            }
+            failures = 0;
+          }
+        } else if (n > 0)
+          failures = 0;
+      }
+      if (!cancelled && running_) {
+        frame.stage_ts_ns[kStageDecode] = now_ns();
+        if (decoder_->process(nullptr, frame, output) < 0) {
+          state("Decoder drain failed");
+          cancelled = true;
+        }
+      }
+      if (cancelled || config_.source.file.empty() || !running_) break;
+      if (!loop_) {
+        state("End of file");
+        break;
+      }
+      if (index == 0) {
+        state("No decodable frames; loop stopped");
+        break;
+      }
+      {
+        std::unique_lock<std::mutex> lock(control_mutex_);
+        const int64_t due =
+            playback_start_ +
+            static_cast<int64_t>(index * 1e9 / source_info_.fps);
+        while (running_ && !paused_ && now_ns() < due)
+          control_cv_.wait_for(lock, std::chrono::milliseconds(2));
+      }
+      source_->stop();
+      if (!source_->start(config_.source)) {
+        state(source_->info().reason);
+        break;
+      }
+      decoder_->close();
+      decoder_->configure(source_info_.extradata);
+      if (!decoder_->open(source_info_.h265, config_.prefer_hw,
+                          config_.vaapi_device)) {
+        state("Loop decoder restart failed");
+        break;
+      }
+      ++cycle_;
+    } while (running_);
+  } catch (const std::exception& e) {
+    state(e.what());
+  }
+  decode_done_ = true;
+  queue_cv_.notify_all();
+}
+void Pipeline::project_loop() {
+  try {
+    FrameLease input;
+    uint64_t rendered_version = UINT64_MAX;
+    while (running_) {
+      bool fresh = false;
+      {
+        std::unique_lock<std::mutex> l(queue_mutex_);
+        queue_cv_.wait(l, [&] {
+          return !running_ || !decoded_ready_.empty() || decode_done_ ||
+                 (input && paused_ &&
+                  (params_version_ != rendered_version || rig_dirty_));
+        });
+        if (!running_) break;
+        if (!decoded_ready_.empty()) {
+          while (decoded_ready_.size() > 1) {
+            decoded_ready_.pop_front();
+            std::lock_guard<std::mutex> lock(stats_mutex_);
+            ++counters_.dropped_frames;
+          }
+          input = std::move(decoded_ready_.front());
+          decoded_ready_.pop_front();
+          fresh = true;
+        } else if (decode_done_)
+          break;
+        if (!input) continue;
+      }
 
-    ++frames_in_window;
-    const int64_t now = now_ns();
-    const int64_t elapsed_ns = now - window_start_ns;
-    if (elapsed_ns > 0) {
-      std::lock_guard<std::mutex> lock(stats_mutex_);
-      fps_ = static_cast<double>(frames_in_window) * 1e9 /
-             static_cast<double>(elapsed_ns);
-      if (elapsed_ns >= 1000000000LL) {
-        frames_in_window = 0;
-        window_start_ns = now;
+      if (rig_dirty_.exchange(false)) {
+        std::lock_guard<std::mutex> l(rig_mutex_);
+        projector_->set_rig(rig_);
+      }
+      ProjectionParams params;
+      uint64_t version;
+      {
+        std::lock_guard<std::mutex> l(params_mutex_);
+        params = params_;
+        version = params_version_;
+      }
+      int slot = projected_pool_->acquire();
+      if (slot < 0) {
+        std::lock_guard<std::mutex> l(stats_mutex_);
+        ++counters_.dropped_pool;
+        continue;
+      }
+      FrameLease result(projected_pool_, slot);
+      Frame& out = result.frame();
+      const Frame& in = input.frame();
+      const int64_t start = now_ns();
+      projector_->project(in, out, params);
+      const int64_t end = now_ns();
+      out.reprojected = !fresh;
+      out.session = in.session;
+      out.cycle = in.cycle;
+      out.source_index = in.source_index;
+      out.seq = in.seq;
+      out.pts_ns = in.pts_ns;
+      out.capture_ts_ns = in.capture_ts_ns;
+      out.sdk_callback_timestamp = in.sdk_callback_timestamp;
+      out.params_version = version;
+      rendered_version = version;
+      out.decode_ns = in.decode_ns;
+      out.prepare_ns = in.prepare_ns;
+      out.view_yaw = params.yaw_deg;
+      out.view_pitch = params.pitch_deg;
+      out.view_roll = params.roll_deg;
+      out.view_fov = params.fov_deg;
+      out.dynamic_projection = params.type == ProjectionType::DynamicErp;
+      std::copy(in.stage_ts_ns, in.stage_ts_ns + kStageCount, out.stage_ts_ns);
+      out.stage_ts_ns[kStageProject] = end;
+      if (raw_view_enabled_) {
+        std::lock_guard<std::mutex> l(raw_mutex_);
+        raw_view_ =
+            cv::Mat(in.height, in.width, CV_8UC3, in.data, in.stride).clone();
+      }
+      {
+        std::lock_guard<std::mutex> l(stats_mutex_);
+        ++counters_.processed;
+        project_timer_.add(end - start);
+        if (fresh) queue_timer_.add(start - in.stage_ts_ns[kStageDecode]);
+        if (projector_->last_rebuild_ns() > 0)
+          rebuild_timer_.add(projector_->last_rebuild_ns());
+      }
+      {
+        std::lock_guard<std::mutex> l(queue_mutex_);
+        if (newest_) {
+          std::lock_guard<std::mutex> s(stats_mutex_);
+          ++counters_.dropped_frames;
+        }
+        newest_ = std::move(result);
       }
     }
+  } catch (const std::exception& e) {
+    state(e.what());
+    running_ = false;
+    control_cv_.notify_all();
   }
+  running_ = false;
+  control_cv_.notify_all();
 }
-
-void Pipeline::project_loop() {
-  int slot = -1;
-  while (running_.load()) {
-    // Apply pending extrinsics changes on the project thread (set_rig must not
-    // race project()/rebuild(), which also run here).
-    if (rig_dirty_.exchange(false, std::memory_order_acquire)) {
-      std::lock_guard<std::mutex> lock(rig_mutex_);
-      projector_->set_rig(rig_);
-    }
-
-    if (!decoded_ready_.pop(slot)) {
-      std::this_thread::sleep_for(std::chrono::microseconds(200));
-      continue;
-    }
-
-    // Drop the decoded frame when the consumer has not finished reading the
-    // previously published projection. At most one projected frame is ever in
-    // flight, so the render thread never reads a slot the producer is about to
-    // overwrite (drop-newest at the project stage).
-    if (!projected_consumed_.load(std::memory_order_acquire)) {
-      decoded_pool_.release(slot);
-      dropped_projected_.fetch_add(1, std::memory_order_relaxed);
-      continue;
-    }
-
-    ProjectionParams params;
-    {
-      std::lock_guard<std::mutex> lock(params_mutex_);
-      params = params_;
-    }
-
-    const int out_slot = projected_pool_.acquire();
-    if (out_slot < 0) {
-      decoded_pool_.release(slot);
-      continue;
-    }
-
-    const int64_t start_ns = now_ns();
-    Frame& in = decoded_pool_.at(slot);
-    Frame& out = projected_pool_.at(out_slot);
-    projector_->project(in, out, params);
-    out.stage_ts_ns[kStageSdk] = in.stage_ts_ns[kStageSdk];
-    out.stage_ts_ns[kStageDecode] = in.stage_ts_ns[kStageDecode];
-    out.stage_ts_ns[kStageProject] = now_ns();
-
-    {
-      std::lock_guard<std::mutex> lock(stats_mutex_);
-      project_timer_.add(out.stage_ts_ns[kStageProject] - start_ns);
-    }
-
-    decoded_pool_.release(slot);
-
-    // Publish. The render thread owns the previous slot until it calls
-    // release(), so the producer never frees it here.
-    latest_slot_.store(out_slot, std::memory_order_release);
-    projected_consumed_.store(false, std::memory_order_release);
-  }
+FrameLease Pipeline::latest() {
+  std::lock_guard<std::mutex> l(queue_mutex_);
+  return std::move(newest_);
 }
-
-PipelineStats Pipeline::stats() const {
-  std::lock_guard<std::mutex> lock(stats_mutex_);
-  PipelineStats out;
-  out.decode_p50_ns = decode_timer_.percentile(0.50);
-  out.decode_p95_ns = decode_timer_.percentile(0.95);
-  out.project_p50_ns = project_timer_.percentile(0.50);
-  out.project_p95_ns = project_timer_.percentile(0.95);
-  out.total_p50_ns = total_timer_.percentile(0.50);
-  out.total_p95_ns = total_timer_.percentile(0.95);
-  out.upload_p50_ns = upload_timer_.percentile(0.50);
-  out.upload_p95_ns = upload_timer_.percentile(0.95);
-  out.render_p50_ns = render_timer_.percentile(0.50);
-  out.render_p95_ns = render_timer_.percentile(0.95);
-  out.dropped_packets = decoded_ready_.dropped();
-  out.dropped_frames = dropped_projected_.load();
-  out.dropped_pool = dropped_pool_.load();
-  out.fps = fps_;
-  out.hardware_decoder = hardware_;
-  return out;
-}
-
-void Pipeline::set_projection(const ProjectionParams& params) {
-  std::lock_guard<std::mutex> lock(params_mutex_);
-  params_ = params;
-}
-
-ProjectionParams Pipeline::projection() const {
-  std::lock_guard<std::mutex> lock(params_mutex_);
-  return params_;
-}
-
-bool Pipeline::latest(Frame& out, int& slot) {
-  const int current = latest_slot_.load();
-  if (current < 0) {
-    return false;
-  }
-  out = projected_pool_.at(current);
-  slot = current;
-  return true;
-}
-
-void Pipeline::release(int slot) {
-  if (slot >= 0) {
-    projected_pool_.release(slot);
-  }
-}
-
-void Pipeline::mark_consumed() {
-  projected_consumed_.store(true, std::memory_order_release);
-}
-
-void Pipeline::record_latency(int64_t upload_start_ns, int64_t upload_end_ns,
-                              int64_t render_end_ns, int64_t sdk_ns) {
-  if (sdk_ns <= 0 || upload_end_ns <= upload_start_ns) {
+void Pipeline::set_projection(const ProjectionParams& p) {
+  // Output pool dimensions remain stable during a session.
+  if (p.out_width != config_.projection.out_width ||
+      p.out_height != config_.projection.out_height) {
+    state("Change output dimensions while stopped, then Start");
     return;
   }
-  std::lock_guard<std::mutex> lock(stats_mutex_);
-  upload_timer_.add(upload_end_ns - upload_start_ns);
-  render_timer_.add(render_end_ns - upload_end_ns);
-  total_timer_.add(render_end_ns - sdk_ns);
+  for (double v :
+       {p.fov_deg, p.yaw_deg, p.pitch_deg, p.roll_deg, p.seam_feather_deg})
+    if (!std::isfinite(v)) return;
+  if (p.fov_deg <= 0 || p.fov_deg > 180 || p.seam_feather_deg < 0 ||
+      p.seam_feather_deg > 45)
+    return;
+  std::lock_guard<std::mutex> l(params_mutex_);
+  if (MapBuilder::same_params(params_, p)) return;
+  params_ = p;
+  ++params_version_;
+  queue_cv_.notify_one();
 }
-
-cv::Mat Pipeline::distortion() const {
-  if (!projector_) {
-    return {};
-  }
-  return projector_->distortion();
+ProjectionParams Pipeline::projection() const {
+  std::lock_guard<std::mutex> l(params_mutex_);
+  return params_;
 }
-
-void Pipeline::set_raw_view_enabled(bool enabled) {
-  raw_view_enabled_.store(enabled, std::memory_order_relaxed);
-}
-
-bool Pipeline::latest_raw(cv::Mat& out) const {
-  std::lock_guard<std::mutex> lock(raw_mutex_);
-  if (raw_view_.empty()) {
-    return false;
-  }
-  out = raw_view_;
-  return true;
-}
-
-void Pipeline::set_extrinsics(const double rotation_deg[3],
-                              const double translation[3]) {
+void Pipeline::set_extrinsics(const double r[3], const double t[3]) {
   {
-    std::lock_guard<std::mutex> lock(rig_mutex_);
-    for (int i = 0; i < 3; ++i) {
-      rig_.rear_rotation_deg[i] = rotation_deg[i];
-      rig_.rear_translation[i] = translation[i];
-    }
+    std::lock_guard<std::mutex> l(rig_mutex_);
+    std::copy(r, r + 3, rig_.rear_rotation_deg);
+    std::copy(t, t + 3, rig_.rear_translation);
+    rig_.rotation_calibrated = false;
   }
-  rig_dirty_.store(true, std::memory_order_release);
+  rig_dirty_ = true;
+  queue_cv_.notify_one();
 }
-
+void Pipeline::set_raw_view_enabled(bool b) { raw_view_enabled_ = b; }
+bool Pipeline::latest_raw(cv::Mat& out) const {
+  std::lock_guard<std::mutex> l(raw_mutex_);
+  out = raw_view_;
+  return !out.empty();
+}
+cv::Mat Pipeline::distortion() const {
+  return projector_ ? projector_->distortion() : cv::Mat{};
+}
+cv::Mat Pipeline::diagnostic(int mode) const {
+  if (!projector_) return {};
+  if (mode == 0) return projector_->coverage();
+  if (mode == 1) return projector_->seam();
+  if (mode == 3) return projector_->overlap();
+  return projector_->density();
+}
+void Pipeline::record_latency(int64_t a, int64_t b, int64_t c,
+                              int64_t ingress) {
+  if (a <= 0 || b < a || c < b) return;
+  std::lock_guard<std::mutex> l(stats_mutex_);
+  upload_timer_.add(b - a);
+  render_timer_.add(c - b);
+  if (ingress > 0 && c >= ingress) total_timer_.add(c - ingress);
+  ++counters_.presented;
+}
+PipelineStats Pipeline::stats() const {
+  std::lock_guard<std::mutex> l(stats_mutex_);
+  PipelineStats s = counters_;
+  s.decode_p50_ns = decode_timer_.percentile(.5);
+  s.decode_p95_ns = decode_timer_.percentile(.95);
+  s.project_p50_ns = project_timer_.percentile(.5);
+  s.project_p95_ns = project_timer_.percentile(.95);
+  s.total_p50_ns = total_timer_.percentile(.5);
+  s.total_p95_ns = total_timer_.percentile(.95);
+  s.upload_p50_ns = upload_timer_.percentile(.5);
+  s.upload_p95_ns = upload_timer_.percentile(.95);
+  s.render_p50_ns = render_timer_.percentile(.5);
+  s.render_p95_ns = render_timer_.percentile(.95);
+  s.rebuild_p50_ns = rebuild_timer_.percentile(.5);
+  s.rebuild_p95_ns = rebuild_timer_.percentile(.95);
+  s.queue_p50_ns = queue_timer_.percentile(.5);
+  s.queue_p95_ns = queue_timer_.percentile(.95);
+  double seconds = std::max(.001, (now_ns() - start_ns_) * 1e-9);
+  s.fps = s.decoded / seconds;
+  s.processed_fps = s.processed / seconds;
+  s.presented_fps = s.presented / seconds;
+  if (auto camera = dynamic_cast<CameraSource*>(source_.get()))
+    s.dropped_packets = camera->dropped();
+  return s;
+}
 }  // namespace omni

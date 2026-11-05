@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="297mm" height="210mm" viewBox="0 0 297 210">
+<title>9 by 6 inner corners, 20 mm squares, A4 landscape, print at 100 percent</title>
+<rect width="297" height="210" fill="white"/>
+<g fill="black" shape-rendering="crispEdges">
+<rect x="48.5" y="35" width="20" height="20"/>
+<rect x="88.5" y="35" width="20" height="20"/>
+<rect x="128.5" y="35" width="20" height="20"/>
+<rect x="168.5" y="35" width="20" height="20"/>
+<rect x="208.5" y="35" width="20" height="20"/>
+<rect x="68.5" y="55" width="20" height="20"/>
+<rect x="108.5" y="55" width="20" height="20"/>
+<rect x="148.5" y="55" width="20" height="20"/>
+<rect x="188.5" y="55" width="20" height="20"/>
+<rect x="228.5" y="55" width="20" height="20"/>
+<rect x="48.5" y="75" width="20" height="20"/>
+<rect x="88.5" y="75" width="20" height="20"/>
+<rect x="128.5" y="75" width="20" height="20"/>
+<rect x="168.5" y="75" width="20" height="20"/>
+<rect x="208.5" y="75" width="20" height="20"/>
+<rect x="68.5" y="95" width="20" height="20"/>
+<rect x="108.5" y="95" width="20" height="20"/>
+<rect x="148.5" y="95" width="20" height="20"/>
+<rect x="188.5" y="95" width="20" height="20"/>
+<rect x="228.5" y="95" width="20" height="20"/>
+<rect x="48.5" y="115" width="20" height="20"/>
+<rect x="88.5" y="115" width="20" height="20"/>
+<rect x="128.5" y="115" width="20" height="20"/>
+<rect x="168.5" y="115" width="20" height="20"/>
+<rect x="208.5" y="115" width="20" height="20"/>
+<rect x="68.5" y="135" width="20" height="20"/>
+<rect x="108.5" y="135" width="20" height="20"/>
+<rect x="148.5" y="135" width="20" height="20"/>
+<rect x="188.5" y="135" width="20" height="20"/>
+<rect x="228.5" y="135" width="20" height="20"/>
+<rect x="48.5" y="155" width="20" height="20"/>
+<rect x="88.5" y="155" width="20" height="20"/>
+<rect x="128.5" y="155" width="20" height="20"/>
+<rect x="168.5" y="155" width="20" height="20"/>
+<rect x="208.5" y="155" width="20" height="20"/>
+</g>
+<path d="M 98.5 196 v 4 M 98.5 198 h 100 M 198.5 196 v 4" stroke="black" fill="none" stroke-width="0.3"/>
+<text x="148.5" y="206" text-anchor="middle" font-family="sans-serif" font-size="3">Ruler: 100 mm | 9 x 6 inner corners | square: 20 mm | Print 100%</text>
+</svg>

@@ -15,6 +15,4 @@ TEST(ViewPanel, SetModeRoundTrips) {
   EXPECT_EQ(panel.mode(), ui::ViewMode::Raw);
 }
 
-TEST(ViewPanel, ModeCountMatchesEnum) {
-  EXPECT_EQ(ui::kViewModeCount, 4);
-}
+TEST(ViewPanel, ModeCountMatchesEnum) { EXPECT_EQ(ui::kViewModeCount, 10); }

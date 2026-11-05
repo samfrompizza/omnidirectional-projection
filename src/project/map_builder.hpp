@@ -13,6 +13,7 @@ struct ProjectionMaps {
   cv::Mat front_y;
   cv::Mat rear_x;
   cv::Mat rear_y;
+  cv::Mat front_valid, rear_valid;
   cv::Mat weight;  // 1.0 = front lens, 0.0 = rear lens
   int out_width = 0;
   int out_height = 0;
@@ -27,8 +28,7 @@ class MapBuilder {
   // LensRig intrinsics (front/rear fx,fy,cx,cy), which this does not cover.
   // Callers that cache maps must additionally track rig changes (e.g. compare
   // the rig, or bump a generation counter on set_rig).
-  static bool same_params(const ProjectionParams& a,
-                          const ProjectionParams& b);
+  static bool same_params(const ProjectionParams& a, const ProjectionParams& b);
 };
 
 }  // namespace omni

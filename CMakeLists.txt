@@ -11,6 +11,16 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 add_compile_options(-Wall -Wextra -Wpedantic)
+set(OMNI_SANITIZER "" CACHE STRING "Optional address or thread sanitizer")
+if(OMNI_SANITIZER STREQUAL "address")
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+elseif(OMNI_SANITIZER STREQUAL "thread")
+  add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=thread)
+elseif(NOT OMNI_SANITIZER STREQUAL "")
+  message(FATAL_ERROR "OMNI_SANITIZER must be address or thread")
+endif()
 
 find_package(OpenCV REQUIRED)
 find_package(Eigen3 REQUIRED)
@@ -30,6 +40,7 @@ add_library(omni_core STATIC
 target_include_directories(omni_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 add_library(omni_geometry STATIC
+  src/geometry/polynomial_model.cpp
   src/geometry/equidistant_model.cpp
   src/geometry/fisheye_camera.cpp
   src/geometry/equirectangular_camera.cpp
@@ -45,19 +56,24 @@ add_library(omni_project STATIC
 target_include_directories(omni_project PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(omni_project PUBLIC Eigen3::Eigen omni_geometry ${OpenCV_LIBS} omni_core)
 
-add_library(omni_source STATIC
-  src/source/file_source.cpp
-  src/source/camera_source.cpp
-)
+option(OMNI_WITH_CAMERA "Build the proprietary live camera backend" ON)
+if(OMNI_WITH_CAMERA)
+  set(OMNI_CAMERA_SOURCE src/source/camera_source.cpp)
+else()
+  set(OMNI_CAMERA_SOURCE src/source/camera_source_stub.cpp)
+endif()
+add_library(omni_source STATIC src/source/file_source.cpp ${OMNI_CAMERA_SOURCE})
 target_include_directories(omni_source PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(omni_source PUBLIC omni_core
   ${AVFORMAT_LIBRARIES} ${AVCODEC_LIBRARIES} ${AVUTIL_LIBRARIES})
 target_include_directories(omni_source PUBLIC ${AVFORMAT_INCLUDE_DIRS} ${AVCODEC_INCLUDE_DIRS} ${AVUTIL_INCLUDE_DIRS})
+if(OMNI_WITH_CAMERA)
 target_include_directories(omni_source PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/insta360_sdk/include)
 target_link_directories(omni_source PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/insta360_sdk/lib)
 target_link_libraries(omni_source PUBLIC CameraSDK)
+endif()
 
 add_library(omni_decode STATIC
   src/decode/ffmpeg_decoder.cpp
@@ -67,10 +83,26 @@ target_link_libraries(omni_decode PUBLIC omni_core
   ${AVCODEC_LIBRARIES} ${AVUTIL_LIBRARIES} ${SWSCALE_LIBRARIES} ${LIBVA_LIBRARIES})
 target_include_directories(omni_decode PUBLIC ${AVCODEC_INCLUDE_DIRS} ${AVUTIL_INCLUDE_DIRS} ${SWSCALE_INCLUDE_DIRS} ${LIBVA_INCLUDE_DIRS})
 
+execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} OUTPUT_VARIABLE OMNI_GIT_REV OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 add_library(omni_app STATIC
+  src/detect/aruco.cpp
+  src/app/experiment.cpp
+  src/app/video_file.cpp
+  src/calibration/calibration.cpp
   src/app/config.cpp
   src/app/pipeline.cpp
 )
+file(GLOB_RECURSE OMNI_SOURCE_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp")
+set(OMNI_SOURCE_DIGESTS "")
+foreach(source IN LISTS OMNI_SOURCE_FILES)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+  file(SHA256 "${source}" digest)
+  file(RELATIVE_PATH relative "${CMAKE_CURRENT_SOURCE_DIR}" "${source}")
+  string(APPEND OMNI_SOURCE_DIGESTS "${relative}:${digest}\n")
+endforeach()
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt" OMNI_CMAKE_DIGEST)
+string(SHA256 OMNI_SOURCE_SHA256 "${OMNI_SOURCE_DIGESTS}${OMNI_CMAKE_DIGEST}")
+target_compile_definitions(omni_app PRIVATE OMNI_GIT_REVISION="${OMNI_GIT_REV}" OMNI_SOURCE_SHA256="${OMNI_SOURCE_SHA256}")
 target_include_directories(omni_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(omni_app PUBLIC omni_project omni_source omni_decode yaml-cpp)
 

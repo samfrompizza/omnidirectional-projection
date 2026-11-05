@@ -39,6 +39,11 @@ class CameraSource : public IFrameSource {
   std::shared_ptr<ins_camera::StreamDelegate> delegate_;
   RingBuffer<EncodedPacket, 64> packets_;
   SourceInfo info_;
+  bool recovering_ = false;
+  std::atomic<size_t> lost_{0};
+
+ public:
+  size_t dropped() const { return lost_.load(); }
   std::atomic<bool> running_{false};
 };
 

@@ -1,0 +1,20 @@
+# Paths are relative to this manifest. Replace the ../data paths with your recordings.
+profile: default.yaml
+output_profile: calibrated.yaml
+report: calibration-report.yaml
+board:
+  columns: 9
+  rows: 6
+  square_size_m: 0.020
+sample_every_frames: 15
+front:
+  train: [../data/front_train.mp4]
+  validation: [../data/front_validation.mp4]
+  fov_deg: 180  # declared usable full FOV, not estimated automatically
+rear:
+  train: [../data/rear_train.mp4]
+  validation: [../data/rear_validation.mp4]
+  fov_deg: 180
+# Optional pairs in prepared, lens-local pixels. At least six diverse pairs.
+# overlap_correspondences:
+#   - {front: [x_front, y_front], rear: [x_rear, y_rear]}

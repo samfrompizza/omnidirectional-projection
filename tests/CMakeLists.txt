@@ -55,3 +55,9 @@ target_link_libraries(test_app_controls PRIVATE omni_ui)
 
 omni_add_test(test_stats_panel)
 target_link_libraries(test_stats_panel PRIVATE omni_ui)
+
+foreach(name test_optical_geometry test_research_tools)
+ add_executable(${name} ${name}.cpp)
+ target_link_libraries(${name} PRIVATE omni_app GTest::gtest GTest::gtest_main)
+ add_test(NAME ${name} COMMAND ${name})
+endforeach()

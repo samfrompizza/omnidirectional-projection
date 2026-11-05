@@ -1,65 +1,33 @@
 #include <gtest/gtest.h>
 
-#include <opencv2/core.hpp>
-
 #include "project/distortion_map.hpp"
 #include "project/map_builder.hpp"
-
-namespace {
-
-omni::LensRig make_rig() {
-  omni::LensRig rig;
-  rig.front = insta360_geometry::LensParams{480.0, 480.0, 480.0, 480.0};
-  rig.rear = insta360_geometry::LensParams{480.0, 480.0, 480.0, 480.0};
-  rig.half_width = 960;
-  rig.half_height = 960;
-  return rig;
+TEST(DistortionMap, AnalyticalStretchHasFixedPhysicalScale) {
+  auto a = omni::DistortionMap::erp_stretch(360, 180);
+  auto b = omni::DistortionMap::erp_stretch(720, 360);
+  EXPECT_NEAR(a.at<float>(90, 180), 1, 1e-6);
+  EXPECT_NEAR(a.at<float>(30, 180), 2, 1e-5);
+  EXPECT_NEAR(b.at<float>(60, 360), 2, 1e-5);
 }
-
-omni::ProjectionParams make_params() {
-  omni::ProjectionParams params;
-  params.type = omni::ProjectionType::Erp;
-  params.out_width = 1920;
-  params.out_height = 960;
-  params.seam_feather_deg = 3.0;
-  return params;
+TEST(DistortionMap, IdentitySamplingHasUnitAreaAndInvalidBoundaries) {
+  omni::ProjectionMaps m;
+  m.front_x = cv::Mat(12, 12, CV_32F);
+  m.front_y = m.front_x.clone();
+  m.rear_x = m.front_x.clone();
+  m.rear_y = m.front_x.clone();
+  m.weight = cv::Mat(12, 12, CV_32F, cv::Scalar(1));
+  for (int y = 0; y < 12; ++y)
+    for (int x = 0; x < 12; ++x) {
+      m.front_x.at<float>(y, x) = x;
+      m.front_y.at<float>(y, x) = y;
+    }
+  auto a = omni::DistortionMap::compute(m);
+  EXPECT_FLOAT_EQ(a.at<float>(5, 5), 1);
+  EXPECT_TRUE(std::isnan(a.at<float>(0, 0)));
+  m.weight.at<float>(5, 6) = 0;
+  auto b = omni::DistortionMap::compute(m);
+  EXPECT_TRUE(std::isnan(b.at<float>(5, 5)));
 }
-
-}  // namespace
-
-TEST(DistortionMap, HasOutputSizeAndFloatType) {
-  const omni::ProjectionMaps maps =
-      omni::MapBuilder::build(make_params(), make_rig());
-  const cv::Mat heat = omni::DistortionMap::compute(maps);
-  EXPECT_EQ(heat.rows, 960);
-  EXPECT_EQ(heat.cols, 1920);
-  EXPECT_EQ(heat.type(), CV_32F);
-}
-
-TEST(DistortionMap, ValuesAreNormalised) {
-  const omni::ProjectionMaps maps =
-      omni::MapBuilder::build(make_params(), make_rig());
-  const cv::Mat heat = omni::DistortionMap::compute(maps);
-  double min_value = 0.0;
-  double max_value = 0.0;
-  cv::minMaxLoc(heat, &min_value, &max_value);
-  EXPECT_GE(min_value, 0.0);
-  EXPECT_LE(max_value, 1.0);
-  EXPECT_GT(max_value, 0.0);
-}
-
-TEST(DistortionMap, GrowsTowardPoles) {
-  const omni::ProjectionMaps maps =
-      omni::MapBuilder::build(make_params(), make_rig());
-  const cv::Mat heat = omni::DistortionMap::compute(maps);
-  const int cx = maps.out_width / 2;
-  const double equator = heat.at<float>(maps.out_height / 2, cx);
-  const double pole = heat.at<float>(2, cx);
-  EXPECT_GT(pole, equator);
-}
-
-TEST(DistortionMap, EmptyMapsReturnEmptyHeatmap) {
-  omni::ProjectionMaps empty;
-  const cv::Mat heat = omni::DistortionMap::compute(empty);
-  EXPECT_TRUE(heat.empty());
+TEST(DistortionMap, EmptyReturnsEmpty) {
+  EXPECT_TRUE(omni::DistortionMap::compute({}).empty());
 }

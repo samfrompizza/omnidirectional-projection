@@ -1,0 +1,41 @@
+# Paths are relative to this manifest. Each run needs a new output directory.
+profile: calibrated.yaml
+output_dir: ../results/first-experiment
+loops: 1
+warmup_frames: 5
+prefer_hw: false
+opencv_threads: 1
+allow_uncalibrated: false
+aruco:
+  dictionary: DICT_6X6_250
+  target_id: 5
+  side_m: 0.150 # measured black-square side, excluding the white margin
+clips:
+  - name: center
+    file: ../data/experiments/center.mp4
+    distance_m: 2.0 # replace with the measured distance
+    target_visible: true
+    dynamic: {yaw: 0, pitch: 0, roll: 0}
+    save_frames: [0, 30, 60]
+  - name: high_latitude
+    file: ../data/experiments/high_latitude.mp4
+    distance_m: 2.0
+    dynamic: {yaw: 0, pitch: 70, roll: 0} # choose in the GUI for this clip
+    save_frames: [0, 30, 60]
+  - name: erp_cut
+    file: ../data/experiments/erp_cut.mp4
+    distance_m: 2.0
+    dynamic: {yaw: 178, pitch: 0, roll: 0}
+    save_frames: [0, 30, 60]
+  - name: lens_seam
+    file: ../data/experiments/lens_seam.mp4
+    distance_m: 2.0
+    dynamic: {yaw: 90, pitch: 0, roll: 0}
+    save_frames: [0, 30, 60]
+# Optional instead of dynamic for a clip:
+# first_frame: 0
+# last_frame: 199
+# orientations:
+#   - {first_frame: 0, last_frame: 99, yaw: 0, pitch: 45, roll: 0}
+#   - {first_frame: 100, last_frame: 199, yaw: 20, pitch: 50, roll: 0}
+# Ranges are inclusive, sorted, disjoint, and cover every selected frame.

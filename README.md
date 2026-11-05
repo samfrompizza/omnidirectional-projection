@@ -60,8 +60,7 @@ LD_LIBRARY_PATH=3rdparty/insta360_sdk/lib ./build/omnidirectional_projection --c
 ```
 
 Supported live resolutions (all 30 FPS): `3840x1920`, `2560x1280`,
-`2240x1120`, `1920x960`. When verifying timing on real hardware, confirm the
-SDK's `OnVideoData` timestamp unit (assumed nanoseconds) against the source.
+`2240x1120`, `1920x960`. SDK timestamps are opaque until their unit and clock are verified; application timing uses monotonic clocks.
 
 
 ## Manual checklist
@@ -85,3 +84,21 @@ src/project/   map builder, distortion map, CPU ERP projector
 src/app/       config, pipeline, main
 src/ui/        GLFW + ImGui application
 ```
+
+## Optical-coordinate research workflow (2026-11-05)
+
+Profiles now use schema version 2: **X right, Y down, Z forward**, referenced to the front lens. Legacy geometric profiles are rejected rather than silently reinterpreted. The default profile is explicitly uncalibrated.
+
+- [Capture instructions (Russian)](docs/CALIBRATION_CAPTURE.md): chessboard printing, both lenses, validation recordings and ArUco series.
+- [Project guide (Russian)](docs/PROJECT_GUIDE.md): geometry, implementation, terminology, profile migration and command reference.
+- [Calibration manifest](config/calibration.example.yaml).
+- [Paired experiment manifest](config/experiment.example.yaml).
+
+```bash
+./build/omnidirectional_projection --calibrate config/calibration.example.yaml
+./build/omnidirectional_projection --experiment config/experiment.example.yaml
+```
+
+Replace example paths and measurements before running. Relative paths resolve from the manifest directory. GUI file playback loops by default and supports pause, step and reprojection while paused. Headless experiments default to one finite pass and export per-frame results, a summary table and selected illustrations. Repeated passes are reported separately.
+
+The historical November 1 design/implementation documents are retained as history; the project guide describes the current behavior.

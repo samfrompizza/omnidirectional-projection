@@ -11,7 +11,8 @@ namespace {
 std::string write_temp(const std::string& name, const std::string& body) {
   const std::string path = "/tmp/" + name;
   std::ofstream out(path);
-  out << body;
+  out << "schema_version: 2\ncoordinates: optical_x_right_y_down_z_forward\n"
+      << body;
   out.close();
   return path;
 }
@@ -84,8 +85,7 @@ lens:
 )");
   omni::AppConfig config;
   std::string error;
-  ASSERT_TRUE(omni::load_config(path, config, error)) << error;
-  EXPECT_FALSE(omni::validate_config(config, error));
+  EXPECT_FALSE(omni::load_config(path, config, error));
   EXPECT_NE(error.find("fx"), std::string::npos);
 }
 
@@ -96,8 +96,7 @@ source:
 )");
   omni::AppConfig config;
   std::string error;
-  ASSERT_TRUE(omni::load_config(path, config, error)) << error;
-  EXPECT_FALSE(omni::validate_config(config, error));
+  EXPECT_FALSE(omni::load_config(path, config, error));
   EXPECT_NE(error.find("resolution"), std::string::npos);
 }
 
@@ -108,8 +107,7 @@ projection:
 )");
   omni::AppConfig config;
   std::string error;
-  ASSERT_TRUE(omni::load_config(path, config, error)) << error;
-  EXPECT_FALSE(omni::validate_config(config, error));
+  EXPECT_FALSE(omni::load_config(path, config, error));
   EXPECT_NE(error.find("fov"), std::string::npos);
 }
 

@@ -1,3 +1,5 @@
+> Historical implementation plan for the original MVP. It is not the current implementation contract. See `docs/PROJECT_GUIDE.md` for the optical-coordinate workflow implemented on 2026-11-05.
+
 # Omnidirectional Projection MVP Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

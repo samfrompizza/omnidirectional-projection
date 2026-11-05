@@ -1,36 +1,26 @@
 #pragma once
-
 #include <opencv2/core.hpp>
+#include <string>
 
 #include "geometry/lens_params.hpp"
-
 namespace omni {
-
 enum class ProjectionType { Erp, DynamicErp };
-
 struct ProjectionParams {
   ProjectionType type = ProjectionType::Erp;
-  double yaw_deg = 0.0;
-  double pitch_deg = 0.0;
-  double roll_deg = 0.0;
-  double fov_deg = 180.0;
-  int out_width = 1920;
-  int out_height = 960;
-  double seam_feather_deg = 3.0;
+  double yaw_deg = 0, pitch_deg = 0, roll_deg = 0, fov_deg = 180;
+  int out_width = 1920, out_height = 960;
+  double seam_feather_deg = 3;
 };
-
-// Intrinsics of the two fisheye halves as they appear in the decoded frame.
 struct LensRig {
-  insta360_geometry::LensParams front{480.0, 480.0, 480.0, 480.0};
-  insta360_geometry::LensParams rear{480.0, 480.0, 480.0, 480.0};
-  int half_width = 960;
-  int half_height = 960;
-  // Rear-lens pose relative to the front lens, in the ERP frame (X right,
-  // Y up, Z forward). rotation_deg = [roll, pitch, yaw] applied as
-  // Rz(yaw)·Ry(pitch)·Rx(roll); translation in metres. Identity means the two
-  // lenses are treated as coaxial.
-  double rear_rotation_deg[3] = {0.0, 0.0, 0.0};
-  double rear_translation[3] = {0.0, 0.0, 0.0};
+  insta360_geometry::LensParams front{960.0 / 3.141592653589793,
+                                      960.0 / 3.141592653589793, 480, 480};
+  insta360_geometry::LensParams rear = front;
+  int half_width = 960, half_height = 960;
+  // [roll about Z, pitch about X, yaw about Y], correction before ideal Ry(pi).
+  double rear_rotation_deg[3] = {0, 0, 0};
+  // Metadata only: directions at infinity are independent of translation.
+  double rear_translation[3] = {0, 0, 0};
+  bool calibrated = false, rotation_calibrated = false;
+  std::string model = "equidistant";
 };
-
 }  // namespace omni

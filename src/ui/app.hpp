@@ -3,9 +3,8 @@
 
 #include <GL/gl.h>
 
-#include <string>
-
 #include <opencv2/core.hpp>
+#include <string>
 
 #include "app/config.hpp"
 #include "app/pipeline.hpp"
@@ -16,11 +15,11 @@ namespace ui {
 
 using omni::AppConfig;
 using omni::Frame;
+using omni::log;
 using omni::LogLevel;
 using omni::Pipeline;
 using omni::ProjectionParams;
 using omni::ProjectionType;
-using omni::log;
 
 struct ControlState {
   float yaw_deg = 0.0f;
@@ -64,7 +63,11 @@ class App {
   int raw_tex_width_ = 0;
   int raw_tex_height_ = 0;
   float zoom_ = 1.0f;
-  bool running_ = true;
+  bool running_ = true, initialized_ = false;
+  char file_path_[1024] = {}, profile_path_[1024] = "config/session.yaml";
+  bool file_source_ = false, detect_enabled_ = false;
+  float marker_side_ = 0.15f;
+  std::string notice_, detection_status_;
 
   // Rear-lens extrinsics (calibration sliders). Seeded from config in init().
   float ext_roll_deg_ = 0.0f;

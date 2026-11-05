@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 
 #include "decode/decoder.hpp"
@@ -22,6 +23,11 @@ class FfmpegDecoder : public IDecoder {
   FfmpegDecoder() = default;
   ~FfmpegDecoder() override;
 
+  void configure(const std::vector<uint8_t>& data) override {
+    extradata_ = data;
+  }
+  int process(const EncodedPacket*, Frame&,
+              const std::function<void(Frame&)>&) override;
   bool open(bool h265, bool prefer_hw,
             const std::string& vaapi_device = "/dev/dri/renderD128") override;
   void close() override;
@@ -35,6 +41,15 @@ class FfmpegDecoder : public IDecoder {
   bool open_software(bool h265);
   bool convert_to_bgr(AVFrame* source, Frame& out);
   void reset_parser();
+  int receive(Frame&, const std::function<void(Frame&)>&);
+  int send(const uint8_t*, int, int64_t, int64_t, Frame&,
+           const std::function<void(Frame&)>&);
+  void set_extradata();
+  std::vector<uint8_t> extradata_;
+  int64_t ingress_ns_ = 0, work_start_ns_ = 0, pending_work_ns_ = 0;
+  std::map<int64_t, int64_t> ingress_by_pts_;
+  uint64_t sequence_ = 0;
+  int64_t sdk_timestamp_ = 0;
 
   AVCodec* codec_ = nullptr;
   AVCodecContext* codec_ctx_ = nullptr;

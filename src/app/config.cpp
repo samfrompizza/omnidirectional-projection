@@ -2,275 +2,280 @@
 
 #include <yaml-cpp/yaml.h>
 
-#include <array>
-#include <cstddef>
+#include <algorithm>
+#include <cmath>
 #include <fstream>
-#include <vector>
+#include <opencv2/imgproc.hpp>
 
+#include "geometry/coordinates.hpp"
 namespace omni {
 namespace {
-
-constexpr std::array<const char*, 4> kResolutions = {"3840x1920", "2560x1280",
-                                                     "2240x1120", "1920x960"};
-
-insta360_geometry::LensParams read_lens(const YAML::Node& node,
-                                        const insta360_geometry::LensParams& fallback) {
-  insta360_geometry::LensParams params = fallback;
-  if (!node) {
-    return params;
+template <class T>
+void read(const YAML::Node& n, const char* key, T& v) {
+  if (n[key]) v = n[key].as<T>();
+}
+void lens_read(const YAML::Node& n, insta360_geometry::LensParams& p) {
+  if (!n) return;
+  read(n, "fx", p.fx);
+  read(n, "fy", p.fy);
+  read(n, "cx", p.cx);
+  read(n, "cy", p.cy);
+  double fov = p.theta_max * 360 / kPi;
+  read(n, "fov_deg", fov);
+  p.theta_max = fov * kPi / 360;
+  if (n["k"]) {
+    auto k = n["k"].as<std::vector<double>>();
+    if (k.size() != 4)
+      throw std::runtime_error("lens.k needs four coefficients");
+    std::copy(k.begin(), k.end(), p.k);
   }
-  params.fx = node["fx"] ? node["fx"].as<double>() : params.fx;
-  params.fy = node["fy"] ? node["fy"].as<double>() : params.fy;
-  params.cx = node["cx"] ? node["cx"].as<double>() : params.cx;
-  params.cy = node["cy"] ? node["cy"].as<double>() : params.cy;
-  return params;
 }
-
-void write_lens(YAML::Emitter& out, const char* key,
-                const insta360_geometry::LensParams& params) {
-  out << YAML::Key << key << YAML::Value << YAML::Flow << YAML::BeginMap;
-  out << YAML::Key << "fx" << YAML::Value << params.fx;
-  out << YAML::Key << "fy" << YAML::Value << params.fy;
-  out << YAML::Key << "cx" << YAML::Value << params.cx;
-  out << YAML::Key << "cy" << YAML::Value << params.cy;
-  out << YAML::EndMap;
+YAML::Node lens_write(const insta360_geometry::LensParams& p) {
+  YAML::Node n;
+  n["fx"] = p.fx;
+  n["fy"] = p.fy;
+  n["cx"] = p.cx;
+  n["cy"] = p.cy;
+  n["k"] = std::vector<double>(p.k, p.k + 4);
+  n["fov_deg"] = p.theta_max * 360 / kPi;
+  return n;
 }
-
+bool finite_lens(const insta360_geometry::LensParams& p) {
+  if (!std::isfinite(p.fx) || !std::isfinite(p.fy) || p.fx <= 0 || p.fy <= 0 ||
+      !std::isfinite(p.cx) || !std::isfinite(p.cy) ||
+      !std::isfinite(p.theta_max) || p.theta_max <= 0 || p.theta_max >= kPi)
+    return false;
+  for (double k : p.k)
+    if (!std::isfinite(k)) return false;
+  for (int i = 0; i <= 200; ++i) {
+    double t = p.theta_max * i / 200, q = t * t;
+    double deriv =
+        1 +
+        q * (3 * p.k[0] + q * (5 * p.k[1] + q * (7 * p.k[2] + q * 9 * p.k[3])));
+    if (deriv <= 0) return false;
+  }
+  return true;
+}
 }  // namespace
-
-bool load_config(const std::string& path, AppConfig& out, std::string& error) {
-  std::ifstream probe(path);
-  if (!probe.good()) {
-    error = "cannot open config file: " + path;
-    return false;
-  }
-  probe.close();
-
-  try {
-    YAML::Node root = YAML::LoadFile(path);
-
-  if (const YAML::Node source = root["source"]) {
-    if (source["type"]) {
-      out.source.file = source["type"].as<std::string>() == "file"
-                            ? out.source.file
-                            : std::string();
-    }
-    if (source["file"]) {
-      out.source.file = source["file"].as<std::string>();
-    }
-    if (source["resolution"]) {
-      out.source.resolution = source["resolution"].as<std::string>();
-    }
-    if (source["bitrate"]) {
-      out.source.bitrate = source["bitrate"].as<int>();
-    }
-  }
-
-  if (const YAML::Node decode = root["decode"]) {
-    if (decode["prefer_hw"]) {
-      out.prefer_hw = decode["prefer_hw"].as<bool>();
-    }
-    if (decode["vaapi_device"]) {
-      out.vaapi_device = decode["vaapi_device"].as<std::string>();
-    }
-  }
-
-  if (const YAML::Node lens = root["lens"]) {
-    out.rig.front = read_lens(lens["front"], out.rig.front);
-    out.rig.rear = read_lens(lens["rear"], out.rig.rear);
-    if (lens["rotate_halves"]) {
-      out.rotate_halves = lens["rotate_halves"].as<bool>();
-    }
-    if (lens["crop_size"]) {
-      out.crop_size = lens["crop_size"].as<int>();
-    }
-  }
-
-  if (const YAML::Node extrinsics = root["extrinsics"]) {
-    if (extrinsics["translation"]) {
-      const auto values = extrinsics["translation"].as<std::vector<double>>();
-      if (values.size() == 3) {
-        for (size_t i = 0; i < 3; ++i) {
-          out.extrinsics_translation[i] = values[i];
-        }
-      }
-    }
-    if (extrinsics["rotation_deg"]) {
-      const auto values = extrinsics["rotation_deg"].as<std::vector<double>>();
-      if (values.size() == 3) {
-        for (size_t i = 0; i < 3; ++i) {
-          out.extrinsics_rotation_deg[i] = values[i];
-        }
-      }
-    }
-  }
-
-  if (const YAML::Node projection = root["projection"]) {
-    if (projection["type"]) {
-      const std::string type_str = projection["type"].as<std::string>();
-      if (type_str == "erp") {
-        out.projection.type = ProjectionType::Erp;
-      } else if (type_str == "dynamic_erp") {
-        out.projection.type = ProjectionType::DynamicErp;
-      } else {
-        error = "projection.type must be 'erp' or 'dynamic_erp'";
-        return false;
-      }
-    }
-    if (projection["yaw"]) {
-      out.projection.yaw_deg = projection["yaw"].as<double>();
-    }
-    if (projection["pitch"]) {
-      out.projection.pitch_deg = projection["pitch"].as<double>();
-    }
-    if (projection["roll"]) {
-      out.projection.roll_deg = projection["roll"].as<double>();
-    }
-    if (projection["fov"]) {
-      out.projection.fov_deg = projection["fov"].as<double>();
-    }
-    if (projection["out_width"]) {
-      out.projection.out_width = projection["out_width"].as<int>();
-    }
-    if (projection["out_height"]) {
-      out.projection.out_height = projection["out_height"].as<int>();
-    }
-    if (projection["seam_feather_deg"]) {
-      out.projection.seam_feather_deg =
-          projection["seam_feather_deg"].as<double>();
-    }
-  }
-
-  if (const YAML::Node ui = root["ui"]) {
-    if (ui["view"]) {
-      out.view = ui["view"].as<std::string>();
-    }
-    if (ui["zoom"]) {
-      out.zoom = ui["zoom"].as<double>();
-    }
-  }
-
-    return true;
-  } catch (const YAML::Exception& e) {
-    error = std::string("cannot parse config file: ") + e.what();
-    return false;
-  }
-}
-
-bool save_config(const std::string& path, const AppConfig& config,
+bool load_config(const std::string& path, AppConfig& output,
                  std::string& error) {
-  YAML::Emitter out;
-  out << YAML::BeginMap;
-
-  out << YAML::Key << "source" << YAML::Value << YAML::BeginMap;
-  out << YAML::Key << "type" << YAML::Value
-      << (config.source.file.empty() ? "camera" : "file");
-  out << YAML::Key << "file" << YAML::Value << config.source.file;
-  out << YAML::Key << "resolution" << YAML::Value << config.source.resolution;
-  out << YAML::Key << "bitrate" << YAML::Value << config.source.bitrate;
-  out << YAML::EndMap;
-
-  out << YAML::Key << "decode" << YAML::Value << YAML::BeginMap;
-  out << YAML::Key << "prefer_hw" << YAML::Value << config.prefer_hw;
-  out << YAML::Key << "vaapi_device" << YAML::Value << config.vaapi_device;
-  out << YAML::EndMap;
-
-  out << YAML::Key << "lens" << YAML::Value << YAML::BeginMap;
-  write_lens(out, "front", config.rig.front);
-  write_lens(out, "rear", config.rig.rear);
-  out << YAML::Key << "model" << YAML::Value << "equidistant";
-  out << YAML::Key << "rotate_halves" << YAML::Value << config.rotate_halves;
-  out << YAML::Key << "crop_size" << YAML::Value << config.crop_size;
-  out << YAML::EndMap;
-
-  out << YAML::Key << "extrinsics" << YAML::Value << YAML::BeginMap;
-  out << YAML::Key << "translation" << YAML::Value << YAML::Flow
-      << YAML::BeginSeq << config.extrinsics_translation[0]
-      << config.extrinsics_translation[1] << config.extrinsics_translation[2]
-      << YAML::EndSeq;
-  out << YAML::Key << "rotation_deg" << YAML::Value << YAML::Flow
-      << YAML::BeginSeq << config.extrinsics_rotation_deg[0]
-      << config.extrinsics_rotation_deg[1] << config.extrinsics_rotation_deg[2]
-      << YAML::EndSeq;
-  out << YAML::EndMap;
-
-  out << YAML::Key << "projection" << YAML::Value << YAML::BeginMap;
-  out << YAML::Key << "type" << YAML::Value
-      << (config.projection.type == ProjectionType::DynamicErp ? "dynamic_erp"
-                                                               : "erp");
-  out << YAML::Key << "yaw" << YAML::Value << config.projection.yaw_deg;
-  out << YAML::Key << "pitch" << YAML::Value << config.projection.pitch_deg;
-  out << YAML::Key << "roll" << YAML::Value << config.projection.roll_deg;
-  out << YAML::Key << "fov" << YAML::Value << config.projection.fov_deg;
-  out << YAML::Key << "out_width" << YAML::Value
-      << config.projection.out_width;
-  out << YAML::Key << "out_height" << YAML::Value
-      << config.projection.out_height;
-  out << YAML::Key << "seam_feather_deg" << YAML::Value
-      << config.projection.seam_feather_deg;
-  out << YAML::EndMap;
-
-  out << YAML::Key << "ui" << YAML::Value << YAML::BeginMap;
-  out << YAML::Key << "view" << YAML::Value << config.view;
-  out << YAML::Key << "zoom" << YAML::Value << config.zoom;
-  out << YAML::EndMap;
-
-  out << YAML::EndMap;
-
-  std::ofstream file(path);
-  if (!file.good()) {
-    error = "cannot write config file: " + path;
-    return false;
-  }
-  file << out.c_str() << '\n';
-  if (!file.good()) {
-    error = "failed to write config file: " + path;
-    return false;
-  }
-  return true;
-}
-
-bool validate_config(const AppConfig& config, std::string& error) {
-  if (config.rig.front.fx <= 0.0 || config.rig.front.fy <= 0.0) {
-    error = "lens.front.fx and lens.front.fy must be positive";
-    return false;
-  }
-  if (config.rig.rear.fx <= 0.0 || config.rig.rear.fy <= 0.0) {
-    error = "lens.rear.fx and lens.rear.fy must be positive";
-    return false;
-  }
-  if (config.projection.out_width <= 0 || config.projection.out_height <= 0) {
-    error = "projection.out_width and projection.out_height must be positive";
-    return false;
-  }
-  if (config.projection.fov_deg <= 0.0 || config.projection.fov_deg > 180.0) {
-    error = "projection.fov must be in (0, 180]";
-    return false;
-  }
-  bool known_resolution = false;
-  for (const char* candidate : kResolutions) {
-    if (config.source.resolution == candidate) {
-      known_resolution = true;
-      break;
+  try {
+    auto root = YAML::LoadFile(path);
+    AppConfig c;
+    if (!root["schema_version"] || root["schema_version"].as<int>() != 2) {
+      error =
+          "legacy config: schema_version: 2 and optical coordinates required; "
+          "start from config/default.yaml and recalibrate old extrinsics";
+      return false;
     }
-  }
-  if (!known_resolution) {
-    error = "source.resolution must be one of 3840x1920, 2560x1280, "
-            "2240x1120, 1920x960";
+    if (!root["coordinates"] || root["coordinates"].as<std::string>() !=
+                                    "optical_x_right_y_down_z_forward") {
+      error = "coordinates must be optical_x_right_y_down_z_forward";
+      return false;
+    }
+    if (auto n = root["source"]) {
+      std::string type = "camera";
+      read(n, "type", type);
+      if (type != "camera" && type != "file")
+        throw std::runtime_error("source.type must be camera or file");
+      read(n, "file", c.source.file);
+      if (type == "camera") c.source.file.clear();
+      if (type == "file" && c.source.file.empty())
+        throw std::runtime_error("source.file is required for file source");
+      read(n, "resolution", c.source.resolution);
+      read(n, "bitrate", c.source.bitrate);
+      read(n, "loop", c.source.loop);
+    }
+    if (auto n = root["decode"]) {
+      read(n, "prefer_hw", c.prefer_hw);
+      read(n, "vaapi_device", c.vaapi_device);
+    }
+    if (auto n = root["lens"]) {
+      lens_read(n["front"], c.rig.front);
+      lens_read(n["rear"], c.rig.rear);
+      read(n, "model", c.rig.model);
+      read(n, "rotate_halves", c.rotate_halves);
+      read(n, "crop_size", c.crop_size);
+      read(n, "half_width", c.rig.half_width);
+      read(n, "half_height", c.rig.half_height);
+    }
+    if (auto n = root["calibration"]) {
+      read(n, "intrinsics_calibrated", c.rig.calibrated);
+      read(n, "rotation_calibrated", c.rig.rotation_calibrated);
+    }
+    if (auto n = root["extrinsics"]) {
+      for (auto key : {"translation", "rotation_deg"})
+        if (n[key]) {
+          auto v = n[key].as<std::vector<double>>();
+          if (v.size() != 3)
+            throw std::runtime_error(std::string("extrinsics.") + key +
+                                     " needs three values");
+          std::copy(v.begin(), v.end(),
+                    std::string(key) == "translation"
+                        ? c.extrinsics_translation
+                        : c.extrinsics_rotation_deg);
+        }
+    }
+    if (auto n = root["projection"]) {
+      std::string type = "erp";
+      read(n, "type", type);
+      if (type != "erp" && type != "dynamic_erp")
+        throw std::runtime_error("projection.type must be erp or dynamic_erp");
+      c.projection.type =
+          type == "erp" ? ProjectionType::Erp : ProjectionType::DynamicErp;
+      read(n, "yaw", c.projection.yaw_deg);
+      read(n, "pitch", c.projection.pitch_deg);
+      read(n, "roll", c.projection.roll_deg);
+      read(n, "fov", c.projection.fov_deg);
+      read(n, "out_width", c.projection.out_width);
+      read(n, "out_height", c.projection.out_height);
+      read(n, "seam_feather_deg", c.projection.seam_feather_deg);
+    }
+    if (auto n = root["ui"]) {
+      read(n, "view", c.view);
+      read(n, "zoom", c.zoom);
+    }
+    if (!validate_config(c, error)) return false;
+    output = c;
+    error.clear();
+    return true;
+  } catch (const std::exception& e) {
+    error = "cannot load config " + path + ": " + e.what();
     return false;
   }
-  if (config.crop_size <= 0) {
-    error = "lens.crop_size must be positive";
-    return false;
-  }
-  const bool known_view = config.view == "raw" || config.view == "erp" ||
-                          config.view == "dynamic_erp" ||
-                          config.view == "distortion";
-  if (!known_view) {
-    error = "ui.view must be one of raw, erp, dynamic_erp, distortion";
+}
+bool save_config(const std::string& path, const AppConfig& c,
+                 std::string& error) {
+  if (!validate_config(c, error)) return false;
+  YAML::Node n;
+  n["schema_version"] = 2;
+  n["coordinates"] = "optical_x_right_y_down_z_forward";
+  auto s = n["source"];
+  s["type"] = c.source.file.empty() ? "camera" : "file";
+  s["file"] = c.source.file;
+  s["resolution"] = c.source.resolution;
+  s["bitrate"] = c.source.bitrate;
+  s["loop"] = c.source.loop;
+  n["decode"]["prefer_hw"] = c.prefer_hw;
+  n["decode"]["vaapi_device"] = c.vaapi_device;
+  auto l = n["lens"];
+  l["front"] = lens_write(c.rig.front);
+  l["rear"] = lens_write(c.rig.rear);
+  l["model"] = c.rig.model;
+  l["rotate_halves"] = c.rotate_halves;
+  l["crop_size"] = c.crop_size;
+  l["half_width"] = c.rig.half_width;
+  l["half_height"] = c.rig.half_height;
+  n["calibration"]["intrinsics_calibrated"] = c.rig.calibrated;
+  n["calibration"]["rotation_calibrated"] = c.rig.rotation_calibrated;
+  n["extrinsics"]["rotation_deg"] = std::vector<double>(
+      c.extrinsics_rotation_deg, c.extrinsics_rotation_deg + 3);
+  n["extrinsics"]["translation"] = std::vector<double>(
+      c.extrinsics_translation, c.extrinsics_translation + 3);
+  auto pr = n["projection"];
+  pr["type"] = c.projection.type == ProjectionType::Erp ? "erp" : "dynamic_erp";
+  pr["yaw"] = c.projection.yaw_deg;
+  pr["pitch"] = c.projection.pitch_deg;
+  pr["roll"] = c.projection.roll_deg;
+  pr["fov"] = c.projection.fov_deg;
+  pr["out_width"] = c.projection.out_width;
+  pr["out_height"] = c.projection.out_height;
+  pr["seam_feather_deg"] = c.projection.seam_feather_deg;
+  n["ui"]["view"] = c.view;
+  n["ui"]["zoom"] = c.zoom;
+  std::ofstream f(path);
+  f << n << "\n";
+  if (!f) {
+    error = "cannot write config " + path;
     return false;
   }
   return true;
 }
-
+bool validate_config(const AppConfig& c, std::string& error) {
+  auto fail = [&](const std::string& s) {
+    error = s;
+    return false;
+  };
+  if (!finite_lens(c.rig.front) || !finite_lens(c.rig.rear))
+    return fail(
+        "lens: finite positive fx/fy, valid FOV and monotonic polynomial "
+        "required");
+  if (c.rig.model != "equidistant" && c.rig.model != "polynomial")
+    return fail("lens.model must be equidistant or polynomial");
+  if (c.rig.half_width <= 0 || c.rig.half_height <= 0 ||
+      c.crop_size != c.rig.half_height)
+    return fail(
+        "lens dimensions/crop_size: cropping is unsupported; crop_size must "
+        "equal half_height");
+  const auto& p = c.projection;
+  if (p.out_width <= 0 || p.out_height <= 0 || p.out_width > 8192 ||
+      p.out_height > 8192)
+    return fail("projection output dimensions must be in 1..8192");
+  for (double v : {p.yaw_deg, p.pitch_deg, p.roll_deg, p.fov_deg,
+                   p.seam_feather_deg, c.zoom})
+    if (!std::isfinite(v)) return fail("projection/ui values must be finite");
+  if (p.fov_deg <= 0 || p.fov_deg > 180)
+    return fail("projection.fov must be in (0,180]");
+  if (p.seam_feather_deg < 0 || p.seam_feather_deg > 45)
+    return fail("seam_feather_deg must be in [0,45]");
+  if (c.zoom < 1 || c.zoom > 8) return fail("ui.zoom must be in [1,8]");
+  for (double v : c.extrinsics_rotation_deg)
+    if (!std::isfinite(v)) return fail("extrinsics rotation must be finite");
+  for (double v : c.extrinsics_translation)
+    if (!std::isfinite(v)) return fail("extrinsics translation must be finite");
+  if (c.source.resolution != "1920x960" && c.source.resolution != "2240x1120" &&
+      c.source.resolution != "2560x1280" && c.source.resolution != "3840x1920")
+    return fail("source.resolution unsupported");
+  if (c.source.bitrate <= 0) return fail("source.bitrate must be positive");
+  if (c.view != "raw" && c.view != "erp" && c.view != "dynamic_erp" &&
+      c.view != "distortion" && c.view != "coverage" && c.view != "seam" &&
+      c.view != "front" && c.view != "rear" && c.view != "density" &&
+      c.view != "overlap")
+    return fail("ui.view unsupported");
+  return true;
+}
+bool resolve_rig(const AppConfig& c, int width, int height, LensRig& rig,
+                 std::string& error) {
+  if (width <= 0 || height <= 0 || width % 2 ||
+      (c.rotate_halves && width / 2 != height)) {
+    error =
+        "side-by-side input requires even width; rotated halves must be square";
+    return false;
+  }
+  rig = c.rig;
+  if (rig.calibrated &&
+      (width / 2 != rig.half_width || height != rig.half_height)) {
+    error =
+        "calibration resolution differs from source; recalibrate this "
+        "recording mode";
+    return false;
+  }
+  double sx = (width / 2.0) / rig.half_width,
+         sy = static_cast<double>(height) / rig.half_height;
+  for (auto* l : {&rig.front, &rig.rear}) {
+    l->fx *= sx;
+    l->cx *= sx;
+    l->fy *= sy;
+    l->cy *= sy;
+  }
+  rig.half_width = width / 2;
+  rig.half_height = height;
+  std::copy(c.extrinsics_rotation_deg, c.extrinsics_rotation_deg + 3,
+            rig.rear_rotation_deg);
+  std::copy(c.extrinsics_translation, c.extrinsics_translation + 3,
+            rig.rear_translation);
+  return true;
+}
+void prepare_halves(cv::Mat& frame, bool rotate) {
+  if (!rotate) return;
+  if (frame.cols != frame.rows * 2)
+    throw std::runtime_error("rotation requires square fisheye halves");
+  cv::Mat a, b;
+  cv::rotate(frame(cv::Rect(0, 0, frame.rows, frame.rows)), a,
+             cv::ROTATE_90_CLOCKWISE);
+  cv::rotate(frame(cv::Rect(frame.rows, 0, frame.rows, frame.rows)), b,
+             cv::ROTATE_90_COUNTERCLOCKWISE);
+  a.copyTo(frame(cv::Rect(0, 0, frame.rows, frame.rows)));
+  b.copyTo(frame(cv::Rect(frame.rows, 0, frame.rows, frame.rows)));
+}
 }  // namespace omni

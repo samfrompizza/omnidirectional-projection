@@ -5,9 +5,20 @@
 
 namespace ui {
 
-enum class ViewMode { Raw = 0, Erp = 1, DynamicErp = 2, Distortion = 3 };
+enum class ViewMode {
+  Raw = 0,
+  Erp = 1,
+  DynamicErp = 2,
+  Distortion = 3,
+  Coverage = 4,
+  Seam = 5,
+  Front = 6,
+  Rear = 7,
+  Density = 8,
+  Overlap = 9
+};
 
-constexpr int kViewModeCount = 4;
+constexpr int kViewModeCount = 10;
 
 // Fixed width of the control panel docked on the left; the view window starts
 // immediately to its right.

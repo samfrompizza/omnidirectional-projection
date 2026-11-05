@@ -1,3 +1,5 @@
+> Historical MVP design. Superseded on 2026-11-05 by the implemented optical-coordinate research workflow in `docs/PROJECT_GUIDE.md`. In particular, the body axes, quaternion reference axis, calibration, queue ownership, playback and detection descriptions below are historical.
+
 # Omnidirectional Projection — MVP Design
 
 Date: 2026-11-01

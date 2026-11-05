@@ -1,126 +1,102 @@
 #pragma once
-
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
+#include <opencv2/core.hpp>
 #include <string>
 #include <thread>
 
-#include <opencv2/core.hpp>
-
 #include "app/config.hpp"
-#include "core/frame_pool.hpp"
-#include "core/ring_buffer.hpp"
+#include "core/frame_lease.hpp"
 #include "core/stage_timer.hpp"
 #include "decode/decoder.hpp"
-#include "project/projector.hpp"
+#include "project/erp_projector.hpp"
 #include "source/frame_source.hpp"
-
 namespace omni {
-
 struct PipelineStats {
-  int64_t decode_p50_ns = 0;
-  int64_t decode_p95_ns = 0;
-  int64_t project_p50_ns = 0;
-  int64_t project_p95_ns = 0;
-  int64_t total_p50_ns = 0;
-  int64_t total_p95_ns = 0;
-  int64_t upload_p50_ns = 0;
-  int64_t upload_p95_ns = 0;
-  int64_t render_p50_ns = 0;
-  int64_t render_p95_ns = 0;
-  size_t dropped_packets = 0;
-  size_t dropped_frames = 0;
-  size_t dropped_pool = 0;
-  double fps = 0.0;
+  int64_t decode_p50_ns = 0, decode_p95_ns = 0, project_p50_ns = 0,
+          project_p95_ns = 0;
+  int64_t total_p50_ns = 0, total_p95_ns = 0, upload_p50_ns = 0,
+          upload_p95_ns = 0, render_p50_ns = 0, render_p95_ns = 0;
+  int64_t rebuild_p50_ns = 0, rebuild_p95_ns = 0, queue_p50_ns = 0,
+          queue_p95_ns = 0;
+  size_t dropped_packets = 0, dropped_frames = 0, dropped_pool = 0;
+  uint64_t decoded = 0, processed = 0, presented = 0, cycle = 0;
+  double fps = 0, processed_fps = 0, presented_fps = 0;
   bool hardware_decoder = false;
+  std::string state;
 };
-
-// Owns the source, decoder, projector and the threads that connect them.
-// Frames move between stages by pool index through SPSC ring buffers.
 class Pipeline {
  public:
-  Pipeline();
+  Pipeline() = default;
   ~Pipeline();
-
-  bool start(const AppConfig& config, std::string& error);
+  bool start(const AppConfig&, std::string&);
   void stop();
   bool running() const { return running_.load(); }
-
   PipelineStats stats() const;
-
-  void set_projection(const ProjectionParams& params);
+  LensRig rig() const {
+    std::lock_guard<std::mutex> l(rig_mutex_);
+    return rig_;
+  }
+  void set_projection(const ProjectionParams&);
   ProjectionParams projection() const;
-
-  // Hands the newest projected frame to the caller. The caller owns the slot
-  // until it calls release(slot). Returns false when nothing is ready.
-  bool latest(Frame& out, int& slot);
-  void release(int slot);
-  // Signals that the consumer has finished reading the published frame, so
-  // the project thread may publish the next one.
-  void mark_consumed();
-
-  // Records end-to-end latency for the frame just presented by the renderer.
-  // sdk_ns is the stage_ts_ns[kStageSdk] carried by the projected frame.
-  void record_latency(int64_t upload_start_ns, int64_t upload_end_ns,
-                      int64_t render_end_ns, int64_t sdk_ns);
-
+  FrameLease latest();
+  void record_latency(int64_t, int64_t, int64_t, int64_t);
+  void enable_overlap(bool enabled) {
+    if (projector_) projector_->enable_overlap(enabled);
+  }
   cv::Mat distortion() const;
-
-  // Toggles per-frame snapshotting of the decoded (raw) frame for the
-  // "Raw fisheye" view. Off by default so the ERP/Distortion paths pay no copy.
-  void set_raw_view_enabled(bool enabled);
-  // Returns the newest raw snapshot (shallow, refcounted copy). False when
-  // none has been captured yet.
-  bool latest_raw(cv::Mat& out) const;
-
-  // Live calibration of the rear-lens extrinsics (rotation [roll,pitch,yaw] in
-  // degrees + translation in metres). The new pose is applied on the project
-  // thread so the map rebuild never races project()/rebuild().
-  void set_extrinsics(const double rotation_deg[3],
-                      const double translation[3]);
+  cv::Mat diagnostic(int mode) const;
+  void set_raw_view_enabled(bool);
+  bool latest_raw(cv::Mat&) const;
+  void set_extrinsics(const double[3], const double[3]);
+  void set_loop(bool value) {
+    loop_ = value;
+    control_cv_.notify_all();
+  }
+  bool loop() const { return loop_.load(); }
+  void set_paused(bool);
+  bool paused() const { return paused_.load(); }
+  void step();
 
  private:
   void decode_loop();
   void project_loop();
-
+  void state(const std::string&);
+  bool wait_playback(int64_t pts, uint64_t index);
+  AppConfig config_;
+  SourceInfo source_info_;
   std::unique_ptr<IFrameSource> source_;
   std::unique_ptr<IDecoder> decoder_;
-  std::unique_ptr<IProjector> projector_;
-
-  FramePool decoded_pool_;
-  FramePool projected_pool_;
-  RingBuffer<int, 8> decoded_ready_;
-
-  std::thread decode_thread_;
-  std::thread project_thread_;
-  std::atomic<bool> running_{false};
-
+  std::unique_ptr<ErpProjector> projector_;
+  std::shared_ptr<FramePool> decoded_pool_, projected_pool_;
+  std::thread decode_thread_, project_thread_;
+  std::atomic<bool> running_{false}, decode_done_{false}, paused_{false},
+      loop_{true};
+  std::atomic<uint64_t> cycle_{0}, params_version_{0};
+  uint64_t session_ = 0;
   mutable std::mutex params_mutex_;
   ProjectionParams params_;
-
   mutable std::mutex stats_mutex_;
-  StageTimer decode_timer_;
-  StageTimer project_timer_;
-  StageTimer total_timer_;
-  StageTimer upload_timer_;
-  StageTimer render_timer_;
-  double fps_ = 0.0;
-  bool hardware_ = false;
-  bool rotate_halves_ = false;
-
-  std::atomic<int> latest_slot_{-1};
-  std::atomic<bool> projected_consumed_{true};
-  std::atomic<size_t> dropped_projected_{0};
-  std::atomic<size_t> dropped_pool_{0};
-
+  PipelineStats counters_;
+  StageTimer decode_timer_, project_timer_, total_timer_, upload_timer_,
+      render_timer_, rebuild_timer_, queue_timer_;
+  int64_t start_ns_ = 0;
+  mutable std::mutex queue_mutex_;
+  std::condition_variable queue_cv_;
+  std::deque<FrameLease> decoded_ready_;
+  FrameLease newest_;
   mutable std::mutex raw_mutex_;
   cv::Mat raw_view_;
   std::atomic<bool> raw_view_enabled_{false};
-
   mutable std::mutex rig_mutex_;
   LensRig rig_;
   std::atomic<bool> rig_dirty_{false};
+  std::mutex control_mutex_;
+  std::condition_variable control_cv_;
+  unsigned steps_ = 0;
+  int64_t playback_start_ = 0, first_pts_ = INT64_MIN;
 };
-
 }  // namespace omni

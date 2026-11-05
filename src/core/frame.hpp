@@ -15,19 +15,35 @@ struct Frame {
   int stride = 0;
   PixelFormat fmt = PixelFormat::BGR24;
   int64_t capture_ts_ns = 0;
+  int64_t sdk_callback_timestamp =
+      0;  // Raw, unverified unit; last contributing callback.
   // Indexed by Stage: sdk, decode, project, upload, render.
   int64_t stage_ts_ns[5] = {0, 0, 0, 0, 0};
-  uint32_t seq = 0;
+  uint64_t seq = 0;
+  uint64_t session = 0, cycle = 0, source_index = 0, params_version = 0;
+  int64_t pts_ns = 0, decode_ns = 0, prepare_ns = 0;
+  double view_yaw = 0, view_pitch = 0, view_roll = 0, view_fov = 180;
+  bool dynamic_projection = false, reprojected = false;
 };
 
-enum Stage { kStageSdk = 0, kStageDecode = 1, kStageProject = 2,
-             kStageUpload = 3, kStageRender = 4, kStageCount = 5 };
+enum Stage {
+  kStageSdk = 0,
+  kStageDecode = 1,
+  kStageProject = 2,
+  kStageUpload = 3,
+  kStageRender = 4,
+  kStageCount = 5
+};
 
 // One compressed video packet as delivered by a source.
 struct EncodedPacket {
   std::vector<uint8_t> data;
   int64_t ts_ns = 0;
   bool keyframe = false;
+  int64_t dts_ns = INT64_MIN;
+  int64_t ingress_ns = 0;
+  bool complete = true;
+  bool discontinuity = false;
 };
 
 }  // namespace omni

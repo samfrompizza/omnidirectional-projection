@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <mutex>
 
@@ -20,6 +21,24 @@ class ErpProjector : public IProjector {
     return distortion_;
   }
 
+  cv::Mat coverage() const {
+    std::lock_guard<std::mutex> l(distortion_mutex_);
+    return coverage_;
+  }
+  cv::Mat seam() const {
+    std::lock_guard<std::mutex> l(distortion_mutex_);
+    return seam_;
+  }
+  void enable_overlap(bool enabled) { overlap_enabled_ = enabled; }
+  cv::Mat overlap() const {
+    std::lock_guard<std::mutex> l(distortion_mutex_);
+    return overlap_;
+  }
+  cv::Mat density() const {
+    std::lock_guard<std::mutex> l(distortion_mutex_);
+    return density_;
+  }
+  int64_t last_rebuild_ns() const { return last_rebuild_ns_; }
   size_t map_rebuilds() const { return map_rebuilds_; }
 
  private:
@@ -28,7 +47,9 @@ class ErpProjector : public IProjector {
   LensRig rig_;
   ProjectionParams cached_params_;
   ProjectionMaps maps_;
-  cv::Mat distortion_;
+  cv::Mat distortion_, density_, coverage_, seam_, overlap_;
+  std::atomic<bool> overlap_enabled_{false};
+  int64_t last_rebuild_ns_ = 0;
   cv::Mat front_view_;
   cv::Mat rear_view_;
   cv::Mat front_result_;
