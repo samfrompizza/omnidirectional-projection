@@ -52,6 +52,7 @@ add_library(omni_project STATIC
   src/project/map_builder.cpp
   src/project/distortion_map.cpp
   src/project/erp_projector.cpp
+  src/project/perspective_view.cpp
 )
 target_include_directories(omni_project PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(omni_project PUBLIC Eigen3::Eigen omni_geometry ${OpenCV_LIBS} omni_core)
