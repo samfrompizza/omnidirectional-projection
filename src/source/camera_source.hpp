@@ -6,6 +6,7 @@
 
 #include "core/ring_buffer.hpp"
 #include "source/frame_source.hpp"
+#include "source/media_stitcher.hpp"
 
 namespace ins_camera {
 class Camera;
@@ -22,21 +23,23 @@ class CameraSource : public IFrameSource {
   CameraSource();
   ~CameraSource() override;
 
-  bool start(const SourceConfig& config) override;
+  bool start(const SourceConfig &config) override;
   void stop() override;
-  bool pollEncoded(EncodedPacket& out) override;
+  bool pollEncoded(EncodedPacket &out) override;
   SourceInfo info() const override;
 
   // Returns the raw calibration blob reported by the camera, if any.
-  bool read_calibration(std::string& raw);
+  bool read_calibration(std::string &raw);
+  bool latest_stitched(cv::Mat &, int64_t &, std::string &) const;
 
   // Called by the SDK delegate.
-  void on_video_data(const uint8_t* data, size_t size, int64_t timestamp,
+  void on_video_data(const uint8_t *data, size_t size, int64_t timestamp,
                      int stream_index);
 
  private:
   std::shared_ptr<ins_camera::Camera> camera_;
   std::shared_ptr<ins_camera::StreamDelegate> delegate_;
+  std::shared_ptr<MediaStitcher> stitcher_;
   RingBuffer<EncodedPacket, 64> packets_;
   SourceInfo info_;
   bool recovering_ = false;

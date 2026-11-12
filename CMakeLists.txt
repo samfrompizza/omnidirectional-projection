@@ -22,7 +22,7 @@ elseif(NOT OMNI_SANITIZER STREQUAL "")
   message(FATAL_ERROR "OMNI_SANITIZER must be address or thread")
 endif()
 
-find_package(OpenCV REQUIRED)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs calib3d aruco)
 find_package(Eigen3 REQUIRED)
 find_package(yaml-cpp REQUIRED)
 find_package(PkgConfig REQUIRED)
@@ -63,10 +63,10 @@ if(OMNI_WITH_CAMERA)
 else()
   set(OMNI_CAMERA_SOURCE src/source/camera_source_stub.cpp)
 endif()
-add_library(omni_source STATIC src/source/file_source.cpp ${OMNI_CAMERA_SOURCE})
+add_library(omni_source STATIC src/source/file_source.cpp src/source/media_stitcher_loader.cpp ${OMNI_CAMERA_SOURCE})
 target_include_directories(omni_source PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(omni_source PUBLIC omni_core
-  ${AVFORMAT_LIBRARIES} ${AVCODEC_LIBRARIES} ${AVUTIL_LIBRARIES})
+  ${AVFORMAT_LIBRARIES} ${AVCODEC_LIBRARIES} ${AVUTIL_LIBRARIES} ${OpenCV_LIBS} ${CMAKE_DL_LIBS})
 target_include_directories(omni_source PUBLIC ${AVFORMAT_INCLUDE_DIRS} ${AVCODEC_INCLUDE_DIRS} ${AVUTIL_INCLUDE_DIRS})
 if(OMNI_WITH_CAMERA)
 target_include_directories(omni_source PUBLIC
@@ -74,6 +74,24 @@ target_include_directories(omni_source PUBLIC
 target_link_directories(omni_source PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/insta360_sdk/lib)
 target_link_libraries(omni_source PUBLIC CameraSDK)
+endif()
+
+# Supply an unpacked MediaSDK root; proprietary libraries stay outside git.
+# Load its bridge only on demand, avoiding vendor GPU dependencies in file mode.
+set(OMNI_MEDIA_SDK_ROOT "" CACHE PATH "MediaSDK root containing include/ and lib/")
+if(OMNI_WITH_CAMERA AND OMNI_MEDIA_SDK_ROOT)
+  find_path(OMNI_MEDIA_INCLUDE ins_realtime_stitcher.h
+    PATHS "${OMNI_MEDIA_SDK_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
+  find_library(OMNI_MEDIA_LIBRARY MediaSDK
+    PATHS "${OMNI_MEDIA_SDK_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+  get_filename_component(OMNI_MEDIA_LIB_DIR "${OMNI_MEDIA_LIBRARY}" DIRECTORY)
+  add_library(omni_media_stitcher MODULE src/source/media_stitcher.cpp)
+  target_include_directories(omni_media_stitcher PRIVATE src "${OMNI_MEDIA_INCLUDE}"
+    ${AVUTIL_INCLUDE_DIRS})
+  target_link_libraries(omni_media_stitcher PRIVATE "${OMNI_MEDIA_LIBRARY}")
+  set_target_properties(omni_media_stitcher PROPERTIES BUILD_RPATH "${OMNI_MEDIA_LIB_DIR}")
+  target_compile_definitions(omni_source PRIVATE OMNI_MEDIA_MODULE="$<TARGET_FILE:omni_media_stitcher>")
+  add_dependencies(omni_source omni_media_stitcher)
 endif()
 
 add_library(omni_decode STATIC

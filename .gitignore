@@ -6,3 +6,4 @@ screenshots/
 data/
 results/
 build-file/
+.cache/

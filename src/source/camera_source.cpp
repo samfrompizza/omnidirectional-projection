@@ -13,7 +13,7 @@
 namespace omni {
 namespace {
 
-ins_camera::VideoResolution to_sdk_resolution(const std::string& name) {
+ins_camera::VideoResolution to_sdk_resolution(const std::string &name) {
   if (name == "3840x1920") {
     return ins_camera::VideoResolution::RES_3840_1920P30;
   }
@@ -26,7 +26,7 @@ ins_camera::VideoResolution to_sdk_resolution(const std::string& name) {
   return ins_camera::VideoResolution::RES_1920_960P30;
 }
 
-void resolution_size(const std::string& name, int& width, int& height) {
+void resolution_size(const std::string &name, int &width, int &height) {
   if (name == "3840x1920") {
     width = 3840;
     height = 1920;
@@ -45,24 +45,33 @@ void resolution_size(const std::string& name, int& width, int& height) {
 // Bridges the SDK callback into the owning CameraSource.
 class CameraStreamDelegate : public ins_camera::StreamDelegate {
  public:
-  explicit CameraStreamDelegate(CameraSource* owner) : owner_(owner) {}
+  CameraStreamDelegate(CameraSource *owner,
+                       std::shared_ptr<MediaStitcher> stitcher)
+      : owner_(owner), stitcher_(std::move(stitcher)) {}
 
-  void OnAudioData(const uint8_t*, size_t, int64_t) override {}
+  void OnAudioData(const uint8_t *, size_t, int64_t) override {}
 
-  void OnVideoData(const uint8_t* data, size_t size, int64_t timestamp, uint8_t,
-                   int stream_index) override {
+  void OnVideoData(const uint8_t *data, size_t size, int64_t timestamp,
+                   uint8_t type, int stream_index) override {
+    if (stitcher_ && size)
+      stitcher_->video(data, size, timestamp, type, stream_index);
     if (stream_index != 0 || size == 0) {
       return;
     }
     owner_->on_video_data(data, size, timestamp, stream_index);
   }
 
-  void OnGyroData(const std::vector<ins_camera::GyroData>&) override {}
+  void OnGyroData(const std::vector<ins_camera::GyroData> &data) override {
+    if (stitcher_) stitcher_->gyro(data);
+  }
 
-  void OnExposureData(const ins_camera::ExposureData&) override {}
+  void OnExposureData(const ins_camera::ExposureData &data) override {
+    if (stitcher_) stitcher_->exposure(data);
+  }
 
  private:
-  CameraSource* owner_;
+  CameraSource *owner_;
+  std::shared_ptr<MediaStitcher> stitcher_;
 };
 
 }  // namespace
@@ -71,7 +80,7 @@ CameraSource::CameraSource() = default;
 
 CameraSource::~CameraSource() { stop(); }
 
-bool CameraSource::start(const SourceConfig& config) {
+bool CameraSource::start(const SourceConfig &config) {
   stop();
   packets_.clear();
   recovering_ = false;
@@ -96,7 +105,18 @@ bool CameraSource::start(const SourceConfig& config) {
   }
   discovery.FreeDeviceDescriptors(devices);
 
-  delegate_ = std::make_shared<CameraStreamDelegate>(this);
+  if (config.sdk_stitch) {
+    std::string error;
+    stitcher_ = load_media_stitcher(error);
+    if (!stitcher_) {
+      stop();
+      info_.reason = error;
+      return false;
+    }
+    stitcher_->configure(camera_->GetPreviewParam(), config.sdk_width,
+                         config.sdk_height);
+  }
+  delegate_ = std::make_shared<CameraStreamDelegate>(this, stitcher_);
   camera_->SetStreamDelegate(delegate_);
   camera_->SyncLocalTimeToCamera(static_cast<uint64_t>(std::time(nullptr)), 0);
 
@@ -116,6 +136,7 @@ bool CameraSource::start(const SourceConfig& config) {
     log(LogLevel::Error, info_.reason);
     return false;
   }
+  if (stitcher_) stitcher_->start();
 
   resolution_size(config.resolution, info_.width, info_.height);
   info_.h265 =
@@ -130,14 +151,26 @@ void CameraSource::stop() {
   running_.store(false);
   if (camera_) {
     camera_->StopLiveStreaming();
+    if (stitcher_) stitcher_->stop();
     camera_->Close();
   }
   camera_.reset();
   delegate_.reset();
+  stitcher_.reset();
   info_.connected = false;
 }
 
-bool CameraSource::pollEncoded(EncodedPacket& out) {
+bool CameraSource::latest_stitched(cv::Mat &image, int64_t &ts,
+                                   std::string &error) const {
+  if (!stitcher_) {
+    error = "SDK stitching is off; enable it while stopped and press Start";
+    image.release();
+    return false;
+  }
+  return stitcher_->latest(image, ts, error);
+}
+
+bool CameraSource::pollEncoded(EncodedPacket &out) {
   if (!running_.load()) {
     return false;
   }
@@ -153,7 +186,7 @@ SourceInfo CameraSource::info() const {
   return result;
 }
 
-bool CameraSource::read_calibration(std::string& raw) {
+bool CameraSource::read_calibration(std::string &raw) {
   if (!camera_) {
     return false;
   }
@@ -165,7 +198,7 @@ bool CameraSource::read_calibration(std::string& raw) {
   return !raw.empty();
 }
 
-void CameraSource::on_video_data(const uint8_t* data, size_t size,
+void CameraSource::on_video_data(const uint8_t *data, size_t size,
                                  int64_t timestamp, int) {
   if (!running_.load()) {
     return;
