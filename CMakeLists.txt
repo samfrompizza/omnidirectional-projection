@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(omnidirectional_projection LANGUAGES CXX)
+project(omnidirectional_projection LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -103,6 +103,28 @@ target_link_libraries(omni_decode PUBLIC omni_core
   ${AVCODEC_LIBRARIES} ${AVUTIL_LIBRARIES} ${SWSCALE_LIBRARIES} ${LIBVA_LIBRARIES})
 target_include_directories(omni_decode PUBLIC ${AVCODEC_INCLUDE_DIRS} ${AVUTIL_INCLUDE_DIRS} ${SWSCALE_INCLUDE_DIRS} ${LIBVA_INCLUDE_DIRS})
 
+add_library(omni_fusion STATIC
+  3rdparty/Fusion/FusionAhrs.c
+  3rdparty/Fusion/FusionBias.c
+  3rdparty/Fusion/FusionConvention.c
+)
+set_target_properties(omni_fusion PROPERTIES C_STANDARD 99)
+target_include_directories(omni_fusion SYSTEM PUBLIC 3rdparty/Fusion)
+# Shared opencv_video brings DNN/Protobuf into the process on Ubuntu 22.04,
+# colliding with CameraSDK's exported private Protobuf. Pull only LK objects
+# from the static archive; no DNN or vendor objects cross this boundary.
+find_library(OMNI_OPENCV_VIDEO_ARCHIVE NAMES libopencv_video.a REQUIRED)
+add_library(omni_opencv_lk STATIC IMPORTED)
+set_target_properties(omni_opencv_lk PROPERTIES
+  IMPORTED_LOCATION "${OMNI_OPENCV_VIDEO_ARCHIVE}"
+  INTERFACE_LINK_LIBRARIES "opencv_calib3d;opencv_imgproc;opencv_core")
+add_library(omni_stabilization STATIC
+  src/stabilization/visual_rotation.cpp
+  src/stabilization/stabilizer.cpp
+)
+target_include_directories(omni_stabilization PUBLIC src)
+target_link_libraries(omni_stabilization PUBLIC omni_geometry omni_fusion omni_opencv_lk ${OpenCV_LIBS})
+
 execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} OUTPUT_VARIABLE OMNI_GIT_REV OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 add_library(omni_app STATIC
   src/detect/aruco.cpp
@@ -124,7 +146,7 @@ file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt" OMNI_CMAKE_DIGEST)
 string(SHA256 OMNI_SOURCE_SHA256 "${OMNI_SOURCE_DIGESTS}${OMNI_CMAKE_DIGEST}")
 target_compile_definitions(omni_app PRIVATE OMNI_GIT_REVISION="${OMNI_GIT_REV}" OMNI_SOURCE_SHA256="${OMNI_SOURCE_SHA256}")
 target_include_directories(omni_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(omni_app PUBLIC omni_project omni_source omni_decode yaml-cpp)
+target_link_libraries(omni_app PUBLIC omni_project omni_source omni_decode omni_stabilization yaml-cpp)
 
 find_package(glfw3 3.3 REQUIRED)
 find_package(OpenGL REQUIRED)
