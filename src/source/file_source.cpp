@@ -112,6 +112,8 @@ bool FileSource::pollEncoded(EncodedPacket& out) {
     }
 
     out.data.assign(packet->data, packet->data + packet->size);
+    out.camera_time_valid = false;
+    out.sdk_timestamp = 0;
     auto ns = [&](int64_t t) {
       return t == AV_NOPTS_VALUE
                  ? INT64_MIN

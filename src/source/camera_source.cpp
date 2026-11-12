@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <ctime>
+#include <cmath>
 
 #include "camera.h"
 #include "core/log.hpp"
@@ -63,10 +64,21 @@ class CameraStreamDelegate : public ins_camera::StreamDelegate {
 
   void OnGyroData(const std::vector<ins_camera::GyroData> &data) override {
     if (stitcher_) stitcher_->gyro(data);
+    for (const auto &g : data) {
+      ImuSample sample;
+      if (g.timestamp < 0 || g.timestamp > INT64_MAX / owner_->timestamp_scale_ns()) continue;
+      sample.camera_ns = g.timestamp * owner_->timestamp_scale_ns();
+      sample.acceleration = {g.ax, g.ay, g.az};
+      sample.angular_velocity = {g.gx, g.gy, g.gz};
+      owner_->on_imu(sample);
+    }
   }
 
   void OnExposureData(const ins_camera::ExposureData &data) override {
     if (stitcher_) stitcher_->exposure(data);
+    if (std::isfinite(data.timestamp) && data.timestamp >= 0 &&
+        data.timestamp < static_cast<double>(INT64_MAX / owner_->timestamp_scale_ns()))
+      owner_->on_exposure({static_cast<int64_t>(data.timestamp * owner_->timestamp_scale_ns()), data.exposure_time});
   }
 
  private:
@@ -83,6 +95,14 @@ CameraSource::~CameraSource() { stop(); }
 bool CameraSource::start(const SourceConfig &config) {
   stop();
   packets_.clear();
+  imu_.clear();
+  exposure_.clear();
+  imu_gap_ = false;
+  timestamp_scale_ns_ = config.sdk_timestamp_scale_ns;
+  if (timestamp_scale_ns_ != 1 && timestamp_scale_ns_ != 1000 && timestamp_scale_ns_ != 1000000) {
+    info_.reason = "SDK timestamp scale must be 1, 1000 or 1000000 ns";
+    return false;
+  }
   recovering_ = false;
   lost_ = 0;
   info_ = SourceInfo{};
@@ -125,7 +145,7 @@ bool CameraSource::start(const SourceConfig &config) {
   param.lrv_video_resulution = ins_camera::VideoResolution::RES_1440_720P30;
   param.video_bitrate = static_cast<uint32_t>(config.bitrate);
   param.enable_audio = false;
-  param.enable_gyro = false;
+  param.enable_gyro = config.enable_imu;
   param.using_lrv = false;
 
   if (!camera_->StartLiveStreaming(param)) {
@@ -176,6 +196,17 @@ bool CameraSource::pollEncoded(EncodedPacket &out) {
   }
   return packets_.pop(out);
 }
+
+bool CameraSource::pollImu(ImuSample &s) { return imu_.pop(s); }
+bool CameraSource::pollExposure(ExposureSample &s) { return exposure_.pop(s); }
+void CameraSource::on_imu(const ImuSample &s) {
+  ImuSample value = s;
+  value.ingress_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  value.discontinuity = imu_gap_;
+  imu_gap_ = !imu_.push(value);
+}
+void CameraSource::on_exposure(const ExposureSample &s) { exposure_.push(s); }
 
 SourceInfo CameraSource::info() const {
   SourceInfo result = info_;
@@ -228,7 +259,9 @@ void CameraSource::on_video_data(const uint8_t *data, size_t size,
   packet.ingress_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                           std::chrono::steady_clock::now().time_since_epoch())
                           .count();
-  packet.ts_ns = timestamp;
+  packet.sdk_timestamp = timestamp;
+  packet.camera_time_valid = timestamp >= 0 && timestamp <= INT64_MAX / timestamp_scale_ns_;
+  packet.ts_ns = packet.camera_time_valid ? timestamp * timestamp_scale_ns_ : INT64_MIN;
   if (packets_.push(packet))
     recovering_ = false;
   else {

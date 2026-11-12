@@ -38,6 +38,7 @@ add_library(omni_core STATIC
   src/core/stage_timer.cpp
 )
 target_include_directories(omni_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(omni_core PUBLIC Eigen3::Eigen)
 
 add_library(omni_geometry STATIC
   src/geometry/polynomial_model.cpp

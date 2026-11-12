@@ -47,9 +47,9 @@ class FfmpegDecoder : public IDecoder {
   void set_extradata();
   std::vector<uint8_t> extradata_;
   int64_t ingress_ns_ = 0, work_start_ns_ = 0, pending_work_ns_ = 0;
-  std::map<int64_t, int64_t> ingress_by_pts_;
+  struct PacketTime { int64_t ingress = 0, sdk = 0; bool camera = false; };
+  std::map<int64_t, PacketTime> ingress_by_pts_;
   uint64_t sequence_ = 0;
-  int64_t sdk_timestamp_ = 0;
 
   AVCodec* codec_ = nullptr;
   AVCodecContext* codec_ctx_ = nullptr;

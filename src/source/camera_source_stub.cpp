@@ -12,6 +12,10 @@ void CameraSource::stop() {
   info_.connected = false;
 }
 bool CameraSource::pollEncoded(EncodedPacket &) { return false; }
+bool CameraSource::pollImu(ImuSample &) { return false; }
+bool CameraSource::pollExposure(ExposureSample &) { return false; }
+void CameraSource::on_imu(const ImuSample &) {}
+void CameraSource::on_exposure(const ExposureSample &) {}
 SourceInfo CameraSource::info() const { return info_; }
 bool CameraSource::read_calibration(std::string &raw) {
   raw.clear();

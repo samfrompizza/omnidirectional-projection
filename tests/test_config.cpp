@@ -20,6 +20,28 @@ std::string write_temp(const std::string &name, const std::string &body) {
 
 }  // namespace
 
+TEST(Config, StabilizationRoundTripsWithoutChangingOlderDefaults) {
+  omni::AppConfig c, restored;
+  std::string error;
+  EXPECT_FALSE(c.stabilization.enabled);
+  c.stabilization.enabled = c.stabilization.calibrated = true;
+  c.stabilization.acceleration_scale = 9.80665;
+  c.stabilization.time_offset_ns = -45000000;
+  c.stabilization.gyro_bias = {.001, -.002, .003};
+  c.stabilization.camera_from_imu = Eigen::Quaterniond(Eigen::AngleAxisd(.6, Eigen::Vector3d::UnitX()));
+  ASSERT_TRUE(omni::save_config("/tmp/omni_stabilization_roundtrip.yaml", c, error)) << error;
+  ASSERT_TRUE(omni::load_config("/tmp/omni_stabilization_roundtrip.yaml", restored, error)) << error;
+  EXPECT_TRUE(restored.stabilization.calibrated);
+  EXPECT_EQ(restored.stabilization.time_offset_ns, -45000000);
+  EXPECT_NEAR(restored.stabilization.camera_from_imu.angularDistance(c.stabilization.camera_from_imu), 0, 1e-10);
+  EXPECT_NEAR((restored.stabilization.gyro_bias - c.stabilization.gyro_bias).norm(), 0, 1e-12);
+  c.source.file = "/tmp/no-imu.mp4";
+  EXPECT_FALSE(omni::validate_config(c, error));
+  c.source.file.clear();
+  c.stabilization.camera_from_imu.coeffs().setZero();
+  EXPECT_FALSE(omni::validate_config(c, error));
+}
+
 TEST(Config, LoadsFullDocument) {
   const std::string path = write_temp("omni_full.yaml", R"(
 source:

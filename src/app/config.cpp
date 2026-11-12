@@ -83,6 +83,7 @@ bool load_config(const std::string &path, AppConfig &output,
       if (type == "file" && c.source.file.empty())
         throw std::runtime_error("source.file is required for file source");
       read(n, "resolution", c.source.resolution);
+      read(n, "sdk_timestamp_scale_ns", c.source.sdk_timestamp_scale_ns);
       read(n, "bitrate", c.source.bitrate);
       read(n, "loop", c.source.loop);
       read(n, "sdk_stitch", c.source.sdk_stitch);
@@ -134,6 +135,25 @@ bool load_config(const std::string &path, AppConfig &output,
       read(n, "out_height", c.projection.out_height);
       read(n, "seam_feather_deg", c.projection.seam_feather_deg);
     }
+    if (auto n = root["stabilization"]) {
+      auto &s = c.stabilization;
+      read(n, "enabled", s.enabled);
+      read(n, "visual_correction", s.visual_correction);
+      read(n, "smoothing_s", s.smoothing_s);
+      read(n, "acceleration_scale", s.acceleration_scale);
+      read(n, "time_offset_ns", s.time_offset_ns);
+      read(n, "calibrated", s.calibrated);
+      if (n["camera_from_imu_wxyz"]) {
+        auto q = n["camera_from_imu_wxyz"].as<std::vector<double>>();
+        if (q.size() != 4) throw std::runtime_error("stabilization quaternion needs w,x,y,z");
+        s.camera_from_imu = Eigen::Quaterniond(q[0], q[1], q[2], q[3]);
+      }
+      if (n["gyro_bias_rad_s"]) {
+        auto b = n["gyro_bias_rad_s"].as<std::vector<double>>();
+        if (b.size() != 3) throw std::runtime_error("stabilization bias needs three values");
+        s.gyro_bias = Eigen::Vector3d(b[0], b[1], b[2]);
+      }
+    }
     if (auto n = root["ui"]) {
       read(n, "view", c.view);
       read(n, "zoom", c.zoom);
@@ -162,6 +182,7 @@ bool save_config(const std::string &path, const AppConfig &c,
   s["type"] = c.source.file.empty() ? "camera" : "file";
   s["file"] = c.source.file;
   s["resolution"] = c.source.resolution;
+  s["sdk_timestamp_scale_ns"] = c.source.sdk_timestamp_scale_ns;
   s["bitrate"] = c.source.bitrate;
   s["loop"] = c.source.loop;
   s["sdk_stitch"] = c.source.sdk_stitch;
@@ -192,6 +213,16 @@ bool save_config(const std::string &path, const AppConfig &c,
   pr["out_width"] = c.projection.out_width;
   pr["out_height"] = c.projection.out_height;
   pr["seam_feather_deg"] = c.projection.seam_feather_deg;
+  auto st = n["stabilization"];
+  const auto &sc = c.stabilization;
+  st["enabled"] = sc.enabled;
+  st["visual_correction"] = sc.visual_correction;
+  st["smoothing_s"] = sc.smoothing_s;
+  st["acceleration_scale"] = sc.acceleration_scale;
+  st["time_offset_ns"] = sc.time_offset_ns;
+  st["calibrated"] = sc.calibrated;
+  st["camera_from_imu_wxyz"] = std::vector<double>{sc.camera_from_imu.w(), sc.camera_from_imu.x(), sc.camera_from_imu.y(), sc.camera_from_imu.z()};
+  st["gyro_bias_rad_s"] = std::vector<double>{sc.gyro_bias.x(), sc.gyro_bias.y(), sc.gyro_bias.z()};
   n["ui"]["view"] = c.view;
   n["ui"]["zoom"] = c.zoom;
   n["ui"]["virtual_hfov"] = c.virtual_hfov;
@@ -219,6 +250,19 @@ bool validate_config(const AppConfig &c, std::string &error) {
     return fail(
         "lens dimensions/crop_size: cropping is unsupported; crop_size must "
         "equal half_height");
+  const auto &st = c.stabilization;
+  if (!std::isfinite(st.smoothing_s) || st.smoothing_s < .05 || st.smoothing_s > 3)
+    return fail("stabilization.smoothing_s must be in [0.05,3]");
+  if (!std::isfinite(st.acceleration_scale) || st.acceleration_scale < 0 || st.acceleration_scale > 20 ||
+      (st.calibrated && st.acceleration_scale == 0))
+    return fail("stabilization acceleration_scale must be positive after calibration");
+  if (!st.camera_from_imu.coeffs().allFinite() || std::abs(st.camera_from_imu.norm() - 1) > 1e-5 ||
+      !st.gyro_bias.allFinite() || st.gyro_bias.norm() > .5)
+    return fail("stabilization requires a unit quaternion and finite gyro bias below 0.5 rad/s");
+  if (st.time_offset_ns < -500000000 || st.time_offset_ns > 500000000)
+    return fail("stabilization time_offset_ns must be within +/-500 ms");
+  if (st.enabled && !c.source.file.empty())
+    return fail("IMU stabilization requires a live camera; video files contain no IMU stream");
   const auto &p = c.projection;
   if (p.out_width <= 0 || p.out_height <= 0 || p.out_width > 8192 ||
       p.out_height > 8192)
@@ -246,6 +290,8 @@ bool validate_config(const AppConfig &c, std::string &error) {
   if (c.source.resolution != "1920x960" && c.source.resolution != "2240x1120" &&
       c.source.resolution != "2560x1280" && c.source.resolution != "3840x1920")
     return fail("source.resolution unsupported");
+  if (c.source.sdk_timestamp_scale_ns != 1 && c.source.sdk_timestamp_scale_ns != 1000 && c.source.sdk_timestamp_scale_ns != 1000000)
+    return fail("source.sdk_timestamp_scale_ns must be 1, 1000 or 1000000");
   if (c.source.bitrate <= 0) return fail("source.bitrate must be positive");
   if (c.view != "raw" && c.view != "erp" && c.view != "dynamic_erp" &&
       c.view != "pnp_marker" &&

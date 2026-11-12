@@ -224,13 +224,16 @@ int FfmpegDecoder::receive(Frame& out,
     bool ok = convert_to_bgr(display, out);
     if (ok) {
       out.capture_ts_ns = hw_frame_->best_effort_timestamp;
-      out.sdk_callback_timestamp = sdk_timestamp_;
+      out.sdk_callback_timestamp = 0;
+      out.camera_time_valid = false;
       out.pts_ns = out.capture_ts_ns;
       out.seq = sequence_++;
       out.stage_ts_ns[kStageSdk] = ingress_ns_;
       auto entry = ingress_by_pts_.find(out.pts_ns);
       if (entry != ingress_by_pts_.end()) {
-        out.stage_ts_ns[kStageSdk] = entry->second;
+        out.stage_ts_ns[kStageSdk] = entry->second.ingress;
+        out.sdk_callback_timestamp = entry->second.sdk;
+        out.camera_time_valid = entry->second.camera;
         ingress_by_pts_.erase(entry);
       }
       out.decode_ns = pending_work_ns_ + clock_ns() - work_start_ns_;
@@ -280,12 +283,12 @@ int FfmpegDecoder::process(const EncodedPacket* input, Frame& out,
   if (input && input->discontinuity) {
     avcodec_flush_buffers(codec_ctx_);
     reset_parser();
+    ingress_by_pts_.clear();
   }
   if (input) {
     ingress_ns_ = input->ingress_ns;
-    if (!input->complete) sdk_timestamp_ = input->ts_ns;
-    if (input->complete && input->ts_ns != INT64_MIN) {
-      ingress_by_pts_[input->ts_ns] = input->ingress_ns;
+    if (input->ts_ns != INT64_MIN) {
+      ingress_by_pts_.try_emplace(input->ts_ns, PacketTime{input->ingress_ns, input->sdk_timestamp, input->camera_time_valid});
       if (ingress_by_pts_.size() > 512)
         ingress_by_pts_.erase(ingress_by_pts_.begin());
     }
@@ -297,7 +300,7 @@ int FfmpegDecoder::process(const EncodedPacket* input, Frame& out,
                      AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
     int n = 0;
     if (size) {
-      n = send(data, size, AV_NOPTS_VALUE, AV_NOPTS_VALUE, out, cb);
+      n = send(data, size, parser_->pts, parser_->dts, out, cb);
       if (n < 0) return -1;
     }
     int tail = send(nullptr, 0, 0, 0, out, cb);
@@ -311,11 +314,14 @@ int FfmpegDecoder::process(const EncodedPacket* input, Frame& out,
   padded.resize(padded.size() + AV_INPUT_BUFFER_PADDING_SIZE, 0);
   const uint8_t* begin = padded.data();
   int remaining = static_cast<int>(input->data.size()), count = 0;
+  bool first_chunk = true;
   while (remaining > 0) {
     uint8_t* data = nullptr;
     int size = 0;
     int used = av_parser_parse2(parser_, codec_ctx_, &data, &size, begin,
-                                remaining, AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
+                                remaining, first_chunk ? input->ts_ns : AV_NOPTS_VALUE,
+                                first_chunk ? input->dts_ns : AV_NOPTS_VALUE, 0);
+    first_chunk = false;
     if (used < 0 || (used == 0 && size == 0)) return -1;
     begin += used;
     remaining -= used;

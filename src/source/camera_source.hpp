@@ -27,6 +27,11 @@ class CameraSource : public IFrameSource {
   void stop() override;
   bool pollEncoded(EncodedPacket &out) override;
   SourceInfo info() const override;
+  bool pollImu(ImuSample &) override;
+  bool pollExposure(ExposureSample &) override;
+  int64_t timestamp_scale_ns() const { return timestamp_scale_ns_; }
+  void on_imu(const ImuSample &);
+  void on_exposure(const ExposureSample &);
 
   // Returns the raw calibration blob reported by the camera, if any.
   bool read_calibration(std::string &raw);
@@ -41,6 +46,10 @@ class CameraSource : public IFrameSource {
   std::shared_ptr<ins_camera::StreamDelegate> delegate_;
   std::shared_ptr<MediaStitcher> stitcher_;
   RingBuffer<EncodedPacket, 64> packets_;
+  RingBuffer<ImuSample, 1024> imu_;
+  RingBuffer<ExposureSample, 256> exposure_;
+  bool imu_gap_ = false;
+  int64_t timestamp_scale_ns_ = 1000000;
   SourceInfo info_;
   bool recovering_ = false;
   std::atomic<size_t> lost_{0};

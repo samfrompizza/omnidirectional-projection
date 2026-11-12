@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <Eigen/Geometry>
 #include <vector>
 
 namespace omni {
@@ -15,8 +16,12 @@ struct Frame {
   int stride = 0;
   PixelFormat fmt = PixelFormat::BGR24;
   int64_t capture_ts_ns = 0;
+  bool camera_time_valid = false;
+  Eigen::Matrix3d camera_from_view = Eigen::Matrix3d::Identity();
+  bool stabilized = false, visual_rotation_valid = false;
+  double raw_rotation_deg = 0, residual_rotation_deg = 0;
   int64_t sdk_callback_timestamp =
-      0;  // Raw, unverified unit; last contributing callback.
+      0;  // Original SDK access-unit timestamp, when associated with this frame.
   // Indexed by Stage: sdk, decode, project, upload, render.
   int64_t stage_ts_ns[5] = {0, 0, 0, 0, 0};
   uint64_t seq = 0;
@@ -39,6 +44,8 @@ enum Stage {
 struct EncodedPacket {
   std::vector<uint8_t> data;
   int64_t ts_ns = 0;
+  int64_t sdk_timestamp = 0;
+  bool camera_time_valid = false;
   bool keyframe = false;
   int64_t dts_ns = INT64_MIN;
   int64_t ingress_ns = 0;

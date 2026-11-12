@@ -21,6 +21,7 @@ struct AppConfig {
   double extrinsics_rotation_deg[3] = {0.0, 0.0, 0.0};
 
   ProjectionParams projection;
+  StabilizationConfig stabilization;
 
   std::string view = "erp";
   double zoom = 1.0;

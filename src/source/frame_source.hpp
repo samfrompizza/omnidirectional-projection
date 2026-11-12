@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "core/frame.hpp"
+#include "stabilization/types.hpp"
 namespace omni {
 struct SourceConfig {
   std::string file;
@@ -10,6 +11,8 @@ struct SourceConfig {
   int bitrate = 524288;
   bool loop = true;
   bool sdk_stitch = false;
+  bool enable_imu = false;
+  int64_t sdk_timestamp_scale_ns = 1000000; // CameraSDK 2.1.8 / ONE RS: milliseconds, hardware verified.
   int sdk_width = 960, sdk_height = 480;
 };
 enum class SourceStatus { Ready, Again, End, Error };
@@ -28,5 +31,7 @@ class IFrameSource {
   virtual bool pollEncoded(EncodedPacket &) = 0;
   virtual SourceStatus status() const { return SourceStatus::Again; }
   virtual SourceInfo info() const = 0;
+  virtual bool pollImu(ImuSample &) { return false; }
+  virtual bool pollExposure(ExposureSample &) { return false; }
 };
 }  // namespace omni
