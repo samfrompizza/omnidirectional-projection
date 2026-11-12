@@ -9,10 +9,13 @@ TEST(ViewPanel, DefaultsToErp) {
 
 TEST(ViewPanel, SetModeRoundTrips) {
   ui::ViewPanel panel;
-  panel.set_mode(ui::ViewMode::Distortion);
-  EXPECT_EQ(panel.mode(), ui::ViewMode::Distortion);
+  panel.set_mode(ui::ViewMode::SdkStitched);
+  EXPECT_EQ(panel.mode(), ui::ViewMode::SdkStitched);
   panel.set_mode(ui::ViewMode::Raw);
   EXPECT_EQ(panel.mode(), ui::ViewMode::Raw);
 }
 
-TEST(ViewPanel, ModeCountMatchesEnum) { EXPECT_EQ(ui::kViewModeCount, 10); }
+TEST(ViewPanel, ModeCountMatchesEnum) {
+  EXPECT_EQ(ui::kViewModeCount,
+            static_cast<int>(ui::ViewMode::Perspective) + 1);
+}

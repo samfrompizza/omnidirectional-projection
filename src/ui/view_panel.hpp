@@ -5,31 +5,22 @@
 
 namespace ui {
 
-enum class ViewMode {
-  Raw = 0,
-  Erp = 1,
-  DynamicErp = 2,
-  Distortion = 3,
-  Coverage = 4,
-  Seam = 5,
-  Front = 6,
-  Rear = 7,
-  Density = 8,
-  Overlap = 9
-};
+enum class ViewMode { Raw = 0, Erp, DynamicErp, PnpMarker, SdkStitched, Perspective };
 
-constexpr int kViewModeCount = 10;
+constexpr int kViewModeCount = 6;
 
 // Fixed width of the control panel docked on the left; the view window starts
 // immediately to its right.
 constexpr float kPanelWidth = 320.0f;
 
-const char* view_mode_name(ViewMode mode);
+const char *view_mode_name(ViewMode mode);
 
 struct ViewInput {
   float pan_dx = 0.0f;
   float pan_dy = 0.0f;
   float wheel = 0.0f;
+  float image_width = 1.0f;
+  float image_height = 1.0f;
 };
 
 // Reads drag and wheel deltas for the view window. Must be called while the
@@ -39,7 +30,11 @@ ViewInput collect_view_input();
 class ViewPanel {
  public:
   ViewMode mode() const { return mode_; }
-  void set_mode(ViewMode mode) { mode_ = mode; }
+  void set_mode(ViewMode mode) {
+    if (mode_ != mode) reset_pan();
+    mode_ = mode;
+  }
+  void reset_pan() { pan_x_ = pan_y_ = 0; }
 
   // Draws the texture into the remaining window area, letterboxed, and
   // returns the drag/wheel input captured while the view window was current.
@@ -47,6 +42,7 @@ class ViewPanel {
 
  private:
   ViewMode mode_ = ViewMode::Erp;
+  float pan_x_ = 0, pan_y_ = 0;
 };
 
 }  // namespace ui

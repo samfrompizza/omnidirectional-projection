@@ -57,3 +57,37 @@ TEST(AppControls, ErpModeSelectsErpType) {
   ui::apply_controls_to(state, params);
   EXPECT_EQ(params.type, ProjectionType::Erp);
 }
+
+TEST(AppControls, PerspectiveUsesFullStaticSphere) {
+  ProjectionParams params;
+  params.type = ProjectionType::DynamicErp;
+  ui::ControlState state;
+  state.mode = ui::ViewMode::Perspective;
+  state.fov_deg = 60;
+  ui::apply_controls_to(state, params);
+  EXPECT_EQ(params.type, ProjectionType::Erp);
+  EXPECT_DOUBLE_EQ(params.fov_deg, 180);
+}
+
+TEST(AppControls, CameraDragLooksAroundAndWheelChangesFov) {
+  ProjectionParams p;
+  double fov = 90;
+  ui::ViewInput input;
+  input.image_width = 1000;
+  input.pan_dx = 500;
+  input.pan_dy = 10000;
+  input.wheel = 1;
+  ui::apply_camera_input(input, p, fov);
+  EXPECT_NEAR(p.yaw_deg, -45, 1e-5);
+  EXPECT_GT(p.pitch_deg, 80);
+  EXPECT_LT(fov, 90);
+  input.wheel = 10000;
+  ui::apply_camera_input(input, p, fov);
+  EXPECT_DOUBLE_EQ(fov, 5);
+  EXPECT_DOUBLE_EQ(p.pitch_deg, 90);
+  input.wheel = -10000;
+  ui::apply_camera_input(input, p, fov);
+  EXPECT_DOUBLE_EQ(fov, 170);
+  EXPECT_GE(p.yaw_deg, -180);
+  EXPECT_LE(p.yaw_deg, 180);
+}

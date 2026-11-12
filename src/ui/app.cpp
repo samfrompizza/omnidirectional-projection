@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <opencv2/aruco.hpp>
 #include <opencv2/imgproc.hpp>
@@ -14,12 +15,13 @@
 #include "core/log.hpp"
 #include "detect/aruco.hpp"
 #include "geometry/coordinates.hpp"
+#include "project/perspective_view.hpp"
 #include "ui/stats_panel.hpp"
 
 namespace ui {
 namespace {
 
-void glfw_error_callback(int code, const char* description) {
+void glfw_error_callback(int code, const char *description) {
   std::fprintf(stderr, "GLFW error %d: %s\n", code, description);
 }
 
@@ -29,9 +31,38 @@ int64_t now_ns() {
       .count();
 }
 
+bool slider_number(const char *label, float *value, float low, float high,
+                   const char *format) {
+  ImGui::PushID(label);
+  ImGui::TextUnformatted(label);
+  ImGui::SetNextItemWidth(170);
+  bool changed = ImGui::SliderFloat("##slider", value, low, high, format);
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(90);
+  changed |= ImGui::InputFloat("##number", value, 0, 0, "%.3f");
+  if (changed)
+    *value = std::isfinite(*value) ? std::clamp(*value, low, high) : low;
+  ImGui::PopID();
+  return changed;
+}
+constexpr const char *view_keys[] = {
+    "raw", "erp", "dynamic_erp", "pnp_marker", "sdk_stitched", "perspective"};
+static_assert(sizeof(view_keys) / sizeof(*view_keys) == kViewModeCount);
 }  // namespace
 
-ControlState read_controls_from(const ProjectionParams& params, ViewMode mode,
+void apply_camera_input(const ViewInput &input, ProjectionParams &p,
+                        double &hfov) {
+  const double focal = std::max(1.0f, input.image_width) /
+                       (2 * std::tan(hfov * omni::kPi / 360));
+  p.yaw_deg = std::remainder(
+      p.yaw_deg - std::atan(input.pan_dx / focal) * 180 / omni::kPi, 360.0);
+  p.pitch_deg = std::clamp(
+      p.pitch_deg + std::atan(input.pan_dy / focal) * 180 / omni::kPi, -90.0,
+      90.0);
+  hfov = std::clamp(hfov * std::exp(-input.wheel * .1), 5.0, 170.0);
+}
+
+ControlState read_controls_from(const ProjectionParams &params, ViewMode mode,
                                 float zoom) {
   ControlState state;
   state.yaw_deg = static_cast<float>(params.yaw_deg);
@@ -43,33 +74,37 @@ ControlState read_controls_from(const ProjectionParams& params, ViewMode mode,
   return state;
 }
 
-void apply_controls_to(const ControlState& state, ProjectionParams& params) {
+void apply_controls_to(const ControlState &state, ProjectionParams &params) {
   params.yaw_deg = state.yaw_deg;
   params.pitch_deg = state.pitch_deg;
   params.roll_deg = state.roll_deg;
   params.fov_deg = state.fov_deg;
   if (state.mode == ViewMode::DynamicErp) {
     params.type = ProjectionType::DynamicErp;
-  } else if (state.mode == ViewMode::Erp) {
+  } else if (state.mode == ViewMode::Erp ||
+             state.mode == ViewMode::Perspective) {
     params.type = ProjectionType::Erp;
+    if (state.mode == ViewMode::Perspective) params.fov_deg = 180;
   }
 }
 
-App::App(const AppConfig& config) : config_(config) {
+App::App(const AppConfig &config) : config_(config) {
   std::snprintf(file_path_, sizeof(file_path_), "%s",
                 config.source.file.c_str());
   file_source_ = !config.source.file.empty();
   zoom_ = config.zoom;
-  const char* names[] = {"raw",      "erp",    "dynamic_erp", "distortion",
-                         "coverage", "seam",   "front",       "rear",
-                         "density",  "overlap"};
   for (int i = 0; i < kViewModeCount; ++i)
-    if (config.view == names[i]) view_panel_.set_mode(static_cast<ViewMode>(i));
+    if (config.view == view_keys[i])
+      view_panel_.set_mode(static_cast<ViewMode>(i));
+  if (view_panel_.mode() == ViewMode::Perspective) {
+    config_.projection.type = ProjectionType::Erp;
+    config_.projection.fov_deg = 180;
+  }
 }
 
 App::~App() { shutdown(); }
 
-bool App::init(std::string& error) {
+bool App::init(std::string &error) {
   glfwSetErrorCallback(glfw_error_callback);
   if (glfwInit() == GLFW_FALSE) {
     error = "glfwInit failed";
@@ -77,7 +112,7 @@ bool App::init(std::string& error) {
   }
   glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
-  GLFWwindow* window = glfwCreateWindow(1600, 900, "omnidirectional projection",
+  GLFWwindow *window = glfwCreateWindow(1600, 900, "omnidirectional projection",
                                         nullptr, nullptr);
   if (window == nullptr) {
     error = "glfwCreateWindow failed";
@@ -95,12 +130,6 @@ bool App::init(std::string& error) {
 
   glGenTextures(1, &texture_);
   glBindTexture(GL_TEXTURE_2D, texture_);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glBindTexture(GL_TEXTURE_2D, 0);
-
-  glGenTextures(1, &distortion_texture_);
-  glBindTexture(GL_TEXTURE_2D, distortion_texture_);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   glBindTexture(GL_TEXTURE_2D, 0);
@@ -126,7 +155,7 @@ bool App::init(std::string& error) {
   return true;
 }
 
-void App::upload_texture(const Frame& frame) {
+void App::upload_texture(const Frame &frame) {
   if (frame.data == nullptr || frame.width <= 0 || frame.height <= 0) {
     return;
   }
@@ -146,47 +175,24 @@ void App::upload_texture(const Frame& frame) {
   glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 }
 
-void App::upload_distortion(const cv::Mat& heatmap) {
-  if (heatmap.empty()) {
-    return;
-  }
-  cv::Mat u8;
-  // Fixed scale: ERP stretch 1..8 (values outside are clipped only for
-  // display).
-  cv::Mat finite = heatmap.clone();
-  cv::patchNaNs(finite, 0);
-  finite.convertTo(u8, CV_8U, 255.0 / 8.0);
-  cv::Mat colored;
-  cv::applyColorMap(u8, colored, cv::COLORMAP_JET);
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-  glBindTexture(GL_TEXTURE_2D, distortion_texture_);
-  if (colored.cols != dist_tex_width_ || colored.rows != dist_tex_height_) {
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, colored.cols, colored.rows, 0,
-                 GL_BGR, GL_UNSIGNED_BYTE, colored.data);
-    dist_tex_width_ = colored.cols;
-    dist_tex_height_ = colored.rows;
-  } else {
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, colored.cols, colored.rows, GL_BGR,
-                    GL_UNSIGNED_BYTE, colored.data);
-  }
-  glBindTexture(GL_TEXTURE_2D, 0);
-}
-
-void App::upload_raw(const cv::Mat& frame) {
+void App::upload_raw(const cv::Mat &frame) {
   if (frame.empty()) {
     return;
   }
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-  glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<int>(frame.step / 3));
+  // A cropped lens can retain its parent's stride; clone when the byte stride
+  // cannot be represented by OpenGL's row-length-in-pixels setting.
+  const cv::Mat pixels = frame.step % 3 ? frame.clone() : frame;
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<int>(pixels.step / 3));
   glBindTexture(GL_TEXTURE_2D, raw_texture_);
   if (frame.cols != raw_tex_width_ || frame.rows != raw_tex_height_) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, frame.cols, frame.rows, 0, GL_BGR,
-                 GL_UNSIGNED_BYTE, frame.data);
+                 GL_UNSIGNED_BYTE, pixels.data);
     raw_tex_width_ = frame.cols;
     raw_tex_height_ = frame.rows;
   } else {
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frame.cols, frame.rows, GL_BGR,
-                    GL_UNSIGNED_BYTE, frame.data);
+                    GL_UNSIGNED_BYTE, pixels.data);
   }
   glBindTexture(GL_TEXTURE_2D, 0);
   glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
@@ -214,13 +220,20 @@ void App::draw_control_panel() {
   if (!pipeline_.running()) {
     ImGui::Checkbox("File source", &file_source_);
     ImGui::InputText("video", file_path_, sizeof(file_path_));
-    const char* resolutions[] = {"1920x960", "2240x1120", "2560x1280",
+    const char *resolutions[] = {"1920x960", "2240x1120", "2560x1280",
                                  "3840x1920"};
     int selected = 0;
     for (int i = 0; i < 4; ++i)
       if (config_.source.resolution == resolutions[i]) selected = i;
     if (ImGui::Combo("resolution", &selected, resolutions, 4))
       config_.source.resolution = resolutions[selected];
+    if (!file_source_) {
+      ImGui::Checkbox("Enable SDK stitching", &config_.source.sdk_stitch);
+      if (config_.source.sdk_stitch) {
+        ImGui::InputInt("SDK width (2:1)", &config_.source.sdk_width);
+        config_.source.sdk_height = config_.source.sdk_width / 2;
+      }
+    }
     ImGui::InputInt("output width", &config_.projection.out_width);
     ImGui::InputInt("output height", &config_.projection.out_height);
   }
@@ -235,12 +248,36 @@ void App::draw_control_panel() {
     ImGui::SameLine();
     if (ImGui::Button("Step")) pipeline_.step();
   }
+  ImGui::Text("Source: %s", pipeline_.running() ? "running" : "stopped");
+  if (ImGui::Button(pipeline_.running() ? "Stop" : "Start")) {
+    if (pipeline_.running()) {
+      pipeline_.stop();
+    } else {
+      projected_image_.release();
+      detections_.clear();
+      std::string error;
+      if (file_source_) config_.source.sdk_stitch = false;
+      notice_.clear();
+      config_.source.file =
+          file_source_ ? std::string(file_path_) : std::string();
+      if (file_source_ && config_.source.file.empty()) {
+        notice_ = "Enter a video file path";
+      } else if (!pipeline_.start(config_, error)) {
+        notice_ = error;
+        log(LogLevel::Warn, "pipeline did not start: " + error);
+      }
+    }
+  }
+
   ImGui::InputText("profile", profile_path_, sizeof(profile_path_));
   if (!pipeline_.running() && ImGui::Button("Load profile")) {
     AppConfig loaded;
     std::string error;
     if (omni::load_config(profile_path_, loaded, error)) {
       config_ = loaded;
+      for (int i = 0; i < kViewModeCount; ++i)
+        if (config_.view == view_keys[i])
+          view_panel_.set_mode(static_cast<ViewMode>(i));
       pipeline_.set_loop(config_.source.loop);
       zoom_ = config_.zoom;
       file_source_ = !config_.source.file.empty();
@@ -261,10 +298,8 @@ void App::draw_control_panel() {
     config_.source.file =
         file_source_ ? std::string(file_path_) : std::string();
     config_.zoom = zoom_;
-    const char* names[] = {"raw",      "erp",    "dynamic_erp", "distortion",
-                           "coverage", "seam",   "front",       "rear",
-                           "density",  "overlap"};
-    config_.view = names[static_cast<int>(view_panel_.mode())];
+    if (file_source_) config_.source.sdk_stitch = false;
+    config_.view = view_keys[static_cast<int>(view_panel_.mode())];
     std::string error;
     config_.source.loop = pipeline_.loop();
     notice_ = omni::save_config(profile_path_, config_, error) ? "Profile saved"
@@ -282,11 +317,14 @@ void App::draw_control_panel() {
   ImGui::Separator();
   ImGui::Text("View");
   const ViewMode mode_before = view_panel_.mode();
-  for (int i = 0; i < kViewModeCount; ++i) {
-    const ViewMode mode = static_cast<ViewMode>(i);
-    if (ImGui::RadioButton(view_mode_name(mode), view_panel_.mode() == mode)) {
-      view_panel_.set_mode(mode);
+  int selected_mode = static_cast<int>(view_panel_.mode());
+  if (ImGui::BeginCombo("##view mode", view_mode_name(view_panel_.mode()))) {
+    for (int i = 0; i < kViewModeCount; ++i) {
+      const auto mode = static_cast<ViewMode>(i);
+      if (ImGui::Selectable(view_mode_name(mode), selected_mode == i))
+        view_panel_.set_mode(mode);
     }
+    ImGui::EndCombo();
   }
   const bool mode_changed = (view_panel_.mode() != mode_before);
 
@@ -295,18 +333,23 @@ void App::draw_control_panel() {
   ControlState state = read_controls_from(
       pipeline_.running() ? pipeline_.projection() : config_.projection,
       view_panel_.mode(), zoom_);
+  const bool perspective = view_panel_.mode() == ViewMode::Perspective;
+  if (perspective) state.fov_deg = config_.virtual_hfov;
   bool changed = false;
-  changed |=
-      ImGui::SliderFloat("yaw", &state.yaw_deg, -180.0f, 180.0f, "%.1f deg");
-  changed |=
-      ImGui::SliderFloat("pitch", &state.pitch_deg, -90.0f, 90.0f, "%.1f deg");
-  changed |=
-      ImGui::SliderFloat("roll", &state.roll_deg, -180.0f, 180.0f, "%.1f deg");
-  changed |=
-      ImGui::SliderFloat("fov", &state.fov_deg, 10.0f, 180.0f, "%.1f deg");
-  changed |= ImGui::SliderFloat("zoom", &state.zoom, 1.0f, 8.0f, "%.2fx");
+  changed |= slider_number("yaw", &state.yaw_deg, -180, 180, "%.1f deg");
+  changed |= slider_number("pitch", &state.pitch_deg, -90, 90, "%.1f deg");
+  changed |= slider_number("roll", &state.roll_deg, -180, 180, "%.1f deg");
+  changed |= slider_number(perspective ? "Horizontal FOV" : "ERP vertical FOV",
+                           &state.fov_deg, perspective ? 5 : 10,
+                           perspective ? 170 : 180, "%.1f deg");
+  if (!perspective)
+    changed |= slider_number("Image zoom", &state.zoom, 1, 8, "%.2fx");
+  ImGui::TextWrapped(perspective ? "Drag image: look around. Wheel: change FOV."
+                                 : "Wheel: zoom image. Drag: move zoomed "
+                                   "image. Yaw/pitch rotate Dynamic ERP.");
   if (changed || mode_changed) {
     zoom_ = state.zoom;
+    if (perspective) config_.virtual_hfov = state.fov_deg;
     ProjectionParams params =
         pipeline_.running() ? pipeline_.projection() : config_.projection;
     apply_controls_to(state, params);
@@ -315,6 +358,8 @@ void App::draw_control_panel() {
   }
   if (ImGui::Button("Reset")) {
     zoom_ = 1.0f;
+    config_.virtual_hfov = 90;
+    view_panel_.reset_pan();
     auto reset =
         pipeline_.running() ? pipeline_.projection() : config_.projection;
     reset.yaw_deg = reset.pitch_deg = reset.roll_deg = 0;
@@ -324,48 +369,67 @@ void App::draw_control_panel() {
   }
 
   ImGui::Separator();
-  ImGui::Text("Rear correction: roll Z / pitch X / yaw Y");
-  ImGui::TextWrapped("Translation is metadata; no depth compensation.");
-  bool ext_changed = false;
-  ext_changed |=
-      ImGui::SliderFloat("rot roll", &ext_roll_deg_, -15.0f, 15.0f, "%.2f deg");
-  ext_changed |= ImGui::SliderFloat("rot pitch", &ext_pitch_deg_, -15.0f, 15.0f,
-                                    "%.2f deg");
-  ext_changed |=
-      ImGui::SliderFloat("rot yaw", &ext_yaw_deg_, -15.0f, 15.0f, "%.2f deg");
-  ext_changed |= ImGui::SliderFloat("tx", &ext_tx_, -0.10f, 0.10f, "%.4f m");
-  ext_changed |= ImGui::SliderFloat("ty", &ext_ty_, -0.10f, 0.10f, "%.4f m");
-  ext_changed |= ImGui::SliderFloat("tz", &ext_tz_, -0.30f, 0.05f, "%.4f m");
-  if (ext_changed) {
-    apply_extrinsics();
-  }
-  if (ImGui::Button("Zero extrinsics")) {
-    ext_roll_deg_ = ext_pitch_deg_ = ext_yaw_deg_ = 0.0f;
-    ext_tx_ = ext_ty_ = ext_tz_ = 0.0f;
-    apply_extrinsics();
-  }
-
-  ImGui::Separator();
-  ImGui::Text("Source: %s", pipeline_.running() ? "running" : "stopped");
-  if (ImGui::Button(pipeline_.running() ? "Stop" : "Start")) {
-    if (pipeline_.running()) {
-      pipeline_.stop();
-    } else {
-      std::string error;
-      config_.source.file =
-          file_source_ ? std::string(file_path_) : std::string();
-      if (file_source_ && config_.source.file.empty()) {
-        notice_ = "Enter a video file path";
-      } else if (!pipeline_.start(config_, error)) {
-        notice_ = error;
-        log(LogLevel::Warn, "pipeline did not start: " + error);
-      }
+  if (ImGui::CollapsingHeader("Rear lens correction")) {
+    ImGui::Text("roll Z / pitch X / yaw Y");
+    ImGui::TextWrapped("Translation is metadata; no depth compensation.");
+    bool ext_changed = false;
+    ext_changed |=
+        slider_number("rot roll", &ext_roll_deg_, -15.0f, 15.0f, "%.2f deg");
+    ext_changed |=
+        slider_number("rot pitch", &ext_pitch_deg_, -15.0f, 15.0f, "%.2f deg");
+    ext_changed |=
+        slider_number("rot yaw", &ext_yaw_deg_, -15.0f, 15.0f, "%.2f deg");
+    ext_changed |= slider_number("tx", &ext_tx_, -0.10f, 0.10f, "%.4f m");
+    ext_changed |= slider_number("ty", &ext_ty_, -0.10f, 0.10f, "%.4f m");
+    ext_changed |= slider_number("tz", &ext_tz_, -0.30f, 0.05f, "%.4f m");
+    if (ext_changed) {
+      apply_extrinsics();
     }
+    if (ImGui::Button("Zero extrinsics")) {
+      ext_roll_deg_ = ext_pitch_deg_ = ext_yaw_deg_ = 0.0f;
+      ext_tx_ = ext_ty_ = ext_tz_ = 0.0f;
+      apply_extrinsics();
+    }
+
+    ImGui::Separator();
   }
 
-  ImGui::Checkbox("ArUco overlay (6x6_250)", &detect_enabled_);
-  ImGui::InputFloat("measured marker side, m", &marker_side_, 0.01f, 0.1f,
-                    "%.4f");
+  if (view_panel_.mode() == ViewMode::SdkStitched) {
+    ImGui::TextWrapped(
+        "MediaSDK DYNAMICSTITCH, FlowState off. Original SDK "
+        "panorama; projection controls do not modify it.");
+    if (file_source_)
+      ImGui::TextWrapped(
+          "Live stitching needs a camera. Stop and deselect File source.");
+    else if (!config_.source.sdk_stitch)
+      ImGui::TextWrapped("Stop, enable SDK stitching above, then Start.");
+  }
+  if (ImGui::Checkbox("ArUco overlay (6x6_250)", &detect_enabled_))
+    detection_dirty_ = true;
+  if (view_panel_.mode() == ViewMode::PnpMarker) {
+    ImGui::TextUnformatted("Marker ID (-1 = first)");
+    ImGui::SetNextItemWidth(150);
+    if (ImGui::InputInt("##marker id", &marker_id_))
+      marker_id_ = std::max(-1, marker_id_);
+    ImGui::Checkbox("Show PnP corner numbers", &marker_corners_);
+    for (const auto &d : detections_) {
+      if (marker_id_ >= 0 && marker_id_ != d.id) continue;
+      if (d.virtual_camera.valid)
+        for (int i = 0; i < 4; ++i)
+          ImGui::Text("corner %d: %.6f, %.6f", i,
+                      d.virtual_camera.normalized[i].x,
+                      d.virtual_camera.normalized[i].y);
+      break;
+    }
+    ImGui::TextWrapped(
+        "Tangent camera used by IPPE: only the marker with a "
+        "small margin. PnP receives 4 normalized corners, K = "
+        "identity; it does not receive an image.");
+  }
+  ImGui::TextUnformatted("Measured marker side (m)");
+  ImGui::SetNextItemWidth(150);
+  if (ImGui::InputFloat("##marker side", &marker_side_, 0.01f, 0.1f, "%.4f"))
+    detection_dirty_ = true;
   if (!detection_status_.empty())
     ImGui::TextWrapped("%s", detection_status_.c_str());
   draw_stats(pipeline_.stats());
@@ -374,132 +438,202 @@ void App::draw_control_panel() {
 }
 
 void App::run() {
-  GLFWwindow* window = glfwGetCurrentContext();
-
-  int64_t upload_start_ns = 0;
-  int64_t upload_end_ns = 0;
-  int64_t rendered_sdk_ns = 0;
+  GLFWwindow *window = glfwGetCurrentContext();
+  ViewMode last_mode = view_panel_.mode();
+  cv::Mat derived;
+  bool derived_dirty = true;
+  int previous_marker_id = marker_id_;
+  bool previous_corners = marker_corners_;
+  double previous_side = marker_side_;
+  omni::ProjectionParams last_view;
+  double last_hfov = -1;
   while (running_ && glfwWindowShouldClose(window) == GLFW_FALSE) {
     glfwPollEvents();
-
-    bool uploaded = false, record_timing = false;
-    if (auto lease = pipeline_.latest()) {
-      const Frame& frame = lease.frame();
-      record_timing = !frame.reprojected;
-      rendered_sdk_ns = frame.stage_ts_ns[omni::kStageSdk];
-      upload_start_ns = now_ns();
-      if (detect_enabled_ && marker_side_ > 0) {
-        cv::Mat image(frame.height, frame.width, CV_8UC3, frame.data,
-                      frame.stride);
-        cv::Mat annotated = image.clone();
-        insta360_geometry::EquirectangularCamera camera(
-            frame.width, frame.height, frame.view_fov,
-            frame.dynamic_projection
-                ? omni::view_rotation(frame.view_yaw, frame.view_pitch,
-                                      frame.view_roll)
-                : Eigen::Matrix3d::Identity());
-        int64_t time = 0;
-        auto detections = omni::detect_markers(
-            image, camera, cv::aruco::DICT_6X6_250, marker_side_, time);
-        detection_status_ = "frame " + std::to_string(frame.source_index) +
-                            ", cycle " + std::to_string(frame.cycle) +
-                            ", IDs " + std::to_string(detections.size());
-        for (auto& d : detections) {
-          for (int i = 0; i < 4; ++i)
-            cv::line(annotated, d.corners[i], d.corners[(i + 1) % 4],
-                     cv::Scalar(0, 255, 0), 2);
-          detection_status_ +=
-              " | " + std::to_string(d.id) + ": " +
-              (d.pose_valid ? std::to_string(d.distance_m) + " m" : d.reason);
-        }
-        Frame display = frame;
-        display.data = annotated.data;
-        display.stride = static_cast<int>(annotated.step);
-        upload_start_ns = now_ns();
-        upload_texture(display);
-      } else
-        upload_texture(frame);
-      upload_end_ns = now_ns();
-      uploaded = true;
-    }
-
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
-
-    for (int key = GLFW_KEY_1; key <= GLFW_KEY_4; ++key) {
-      if (glfwGetKey(window, key) == GLFW_PRESS) {
-        view_panel_.set_mode(static_cast<ViewMode>(key - GLFW_KEY_1));
-        auto params = pipeline_.projection();
-        apply_controls_to(read_controls_from(params, view_panel_.mode(), zoom_),
-                          params);
-        pipeline_.set_projection(params);
+    if (!ImGui::GetIO().WantTextInput && !ImGui::GetIO().WantCaptureKeyboard) {
+      for (int i = 0; i < 4; ++i) {
+        if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_1 + i), false)) {
+          view_panel_.set_mode(static_cast<ViewMode>(i));
+          auto params =
+              pipeline_.running() ? pipeline_.projection() : config_.projection;
+          apply_controls_to(
+              read_controls_from(params, view_panel_.mode(), zoom_), params);
+          config_.projection = params;
+          if (pipeline_.running()) pipeline_.set_projection(params);
+        }
       }
     }
     draw_control_panel();
     const ViewMode mode = view_panel_.mode();
-    pipeline_.enable_overlap(mode == ViewMode::Overlap);
-    pipeline_.set_raw_view_enabled(mode == ViewMode::Raw ||
-                                   mode == ViewMode::Front ||
-                                   mode == ViewMode::Rear);
+    if (last_mode != mode) {
+      derived.release();
+      derived_dirty = true;
+      detection_dirty_ = true;
+      last_mode = mode;
+    }
+    pipeline_.set_raw_view_enabled(mode == ViewMode::Raw);
+
+    bool uploaded = false, record_timing = false;
+    int64_t upload_start = 0, upload_end = 0, sdk_ns = 0;
+    if (auto lease = pipeline_.latest()) {
+      const Frame &frame = lease.frame();
+      projected_image_ =
+          cv::Mat(frame.height, frame.width, CV_8UC3, frame.data, frame.stride)
+              .clone();
+      projected_metadata_ = frame;
+      projected_metadata_.data = nullptr;
+      record_timing = !frame.reprojected;
+      sdk_ns = frame.stage_ts_ns[omni::kStageSdk];
+      detection_dirty_ = derived_dirty = true;
+      upload_start = now_ns();
+      upload_texture(frame);
+      upload_end = now_ns();
+      uploaded = true;
+    }
+    const bool need_detection = detect_enabled_ || mode == ViewMode::PnpMarker;
+    if (!projected_image_.empty() && need_detection && detection_dirty_) {
+      detections_.clear();
+      if (std::isfinite(marker_side_) && marker_side_ > 0) {
+        const auto &f = projected_metadata_;
+        insta360_geometry::EquirectangularCamera camera(
+            f.width, f.height, f.view_fov,
+            f.dynamic_projection
+                ? omni::view_rotation(f.view_yaw, f.view_pitch, f.view_roll)
+                : Eigen::Matrix3d::Identity());
+        int64_t time = 0;
+        detections_ =
+            omni::detect_markers(projected_image_, camera,
+                                 cv::aruco::DICT_6X6_250, marker_side_, time);
+        detection_status_ = "frame " + std::to_string(f.source_index) +
+                            ", IDs " + std::to_string(detections_.size());
+        for (const auto &d : detections_)
+          detection_status_ +=
+              " | " + std::to_string(d.id) + ": " +
+              (d.pose_valid ? std::to_string(d.distance_m) + " m" : d.reason);
+      } else
+        detection_status_ = "Enter a finite positive marker side";
+      detection_dirty_ = false;
+      derived_dirty = true;
+    }
     GLuint display_texture = texture_;
-    int draw_w = tex_width_;
-    int draw_h = tex_height_;
-    if (mode == ViewMode::Distortion || mode == ViewMode::Density) {
-      upload_distortion(mode == ViewMode::Distortion ? pipeline_.distortion()
-                                                     : pipeline_.diagnostic(2));
-      display_texture = distortion_texture_;
-      draw_w = dist_tex_width_;
-      draw_h = dist_tex_height_;
-    } else if (mode == ViewMode::Coverage || mode == ViewMode::Seam ||
-               mode == ViewMode::Overlap) {
-      upload_raw(pipeline_.diagnostic(mode == ViewMode::Coverage ? 0
-                                      : mode == ViewMode::Seam   ? 1
-                                                                 : 3));
-      display_texture = raw_texture_;
-      draw_w = raw_tex_width_;
-      draw_h = raw_tex_height_;
-    } else if (mode == ViewMode::Raw || mode == ViewMode::Front ||
-               mode == ViewMode::Rear) {
-      cv::Mat raw;
-      if (pipeline_.latest_raw(raw)) {
-        if (mode == ViewMode::Front || mode == ViewMode::Rear)
-          upload_raw(raw(cv::Rect(mode == ViewMode::Front ? 0 : raw.cols / 2, 0,
-                                  raw.cols / 2, raw.rows)));
-        else
-          upload_raw(raw);
+    int draw_w = projected_image_.empty() ? 0 : tex_width_;
+    int draw_h = projected_image_.empty() ? 0 : tex_height_;
+    std::string view_message;
+    cv::Mat raw;
+    if (mode == ViewMode::Raw) {
+      pipeline_.latest_raw(raw);
+    } else if (mode == ViewMode::SdkStitched) {
+      int64_t timestamp = 0;
+      if (pipeline_.running() &&
+          pipeline_.latest_stitched(raw, timestamp, view_message))
+        view_message = "MediaSDK panorama " + std::to_string(raw.cols) + " x " +
+                       std::to_string(raw.rows) + ", timestamp " +
+                       std::to_string(timestamp) + " us";
+      else if (view_message.empty())
+        view_message = pipeline_.running()
+                           ? "Waiting for MediaSDK frames..."
+                           : "Start the camera with SDK stitching enabled";
+    } else if (mode == ViewMode::PnpMarker || mode == ViewMode::Perspective) {
+      auto params =
+          pipeline_.running() ? pipeline_.projection() : config_.projection;
+      if (params.yaw_deg != last_view.yaw_deg ||
+          params.pitch_deg != last_view.pitch_deg ||
+          params.roll_deg != last_view.roll_deg ||
+          config_.virtual_hfov != last_hfov ||
+          previous_marker_id != marker_id_ ||
+          previous_corners != marker_corners_ || previous_side != marker_side_)
+        derived_dirty = true;
+      if (derived_dirty) {
+        derived.release();
+        if (!projected_image_.empty()) {
+          const auto &f = projected_metadata_;
+          insta360_geometry::EquirectangularCamera camera(
+              f.width, f.height, f.view_fov,
+              f.dynamic_projection
+                  ? omni::view_rotation(f.view_yaw, f.view_pitch, f.view_roll)
+                  : Eigen::Matrix3d::Identity());
+          if (mode == ViewMode::Perspective)
+            derived = omni::render_perspective(
+                projected_image_, camera, params.yaw_deg, params.pitch_deg,
+                params.roll_deg, config_.virtual_hfov);
+          else {
+            for (const auto &d : detections_)
+              if (marker_id_ < 0 || marker_id_ == d.id) {
+                derived = omni::render_virtual_marker(projected_image_, camera,
+                                                      d.virtual_camera,
+                                                      marker_corners_);
+                break;
+              }
+          }
+        }
+        last_view = params;
+        last_hfov = config_.virtual_hfov;
+        previous_marker_id = marker_id_;
+        previous_corners = marker_corners_;
+        previous_side = marker_side_;
+        derived_dirty = false;
       }
+      raw = derived;
+      if (mode == ViewMode::PnpMarker) {
+        view_message = "Marker not found in the current ERP";
+        for (const auto &d : detections_)
+          if (marker_id_ < 0 || marker_id_ == d.id) {
+            view_message = "Marker " + std::to_string(d.id) + ": " + d.reason +
+                           " | tangent camera, four normalized corners, K = I";
+            break;
+          }
+      }
+    } else if (detect_enabled_ && !projected_image_.empty()) {
+      raw = projected_image_.clone();
+      for (const auto &d : detections_)
+        for (int i = 0; i < 4; ++i)
+          cv::line(raw, d.corners[i], d.corners[(i + 1) % 4],
+                   cv::Scalar(0, 255, 0), 2);
+    }
+    const bool uses_raw_texture =
+        mode != ViewMode::Erp && mode != ViewMode::DynamicErp;
+    if (uses_raw_texture || (detect_enabled_ && !raw.empty())) {
+      upload_raw(raw);
       display_texture = raw_texture_;
-      draw_w = raw_tex_width_;
-      draw_h = raw_tex_height_;
+      draw_w = raw.empty() ? 0 : raw_tex_width_;
+      draw_h = raw.empty() ? 0 : raw_tex_height_;
     }
     const ViewInput input =
-        view_panel_.draw(display_texture, draw_w, draw_h, zoom_);
-    if (input.pan_dx != 0.0f || input.pan_dy != 0.0f || input.wheel != 0.0f) {
-      ProjectionParams params = pipeline_.projection();
-      params.yaw_deg -= input.pan_dx * 0.25;
-      params.pitch_deg += input.pan_dy * 0.25;
-      if (params.pitch_deg > 90.0) params.pitch_deg = 90.0;
-      if (params.pitch_deg < -90.0) params.pitch_deg = -90.0;
-      zoom_ *= (1.0f + input.wheel * 0.1f);
-      if (zoom_ < 1.0f) zoom_ = 1.0f;
-      if (zoom_ > 8.0f) zoom_ = 8.0f;
-      pipeline_.set_projection(params);
+        view_panel_.draw(display_texture, draw_w, draw_h,
+                         mode == ViewMode::Perspective ? 1 : zoom_);
+    if (input.pan_dx != 0 || input.pan_dy != 0 || input.wheel != 0) {
+      if (mode == ViewMode::Perspective) {
+        auto params =
+            pipeline_.running() ? pipeline_.projection() : config_.projection;
+        apply_camera_input(input, params, config_.virtual_hfov);
+        config_.projection = params;
+        if (pipeline_.running()) pipeline_.set_projection(params);
+        derived_dirty = true;
+      } else
+        zoom_ = std::clamp(zoom_ * std::exp(input.wheel * .1f), 1.0f, 8.0f);
     }
-
+    if (!view_message.empty()) {
+      ImGui::SetNextWindowPos(ImVec2(kPanelWidth + 20, 16));
+      ImGui::SetNextWindowBgAlpha(.85f);
+      ImGui::Begin("View status", nullptr,
+                   ImGuiWindowFlags_AlwaysAutoResize |
+                       ImGuiWindowFlags_NoDecoration |
+                       ImGuiWindowFlags_NoInputs);
+      ImGui::TextUnformatted(view_message.c_str());
+      ImGui::End();
+    }
     ImGui::Render();
-    int display_w = 0;
-    int display_h = 0;
+    int display_w = 0, display_h = 0;
     glfwGetFramebufferSize(window, &display_w, &display_h);
     glViewport(0, 0, display_w, display_h);
-    glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
+    glClearColor(.1f, .1f, .1f, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     glfwSwapBuffers(window);
-    if (uploaded && record_timing) {
-      pipeline_.record_latency(upload_start_ns, upload_end_ns, now_ns(),
-                               rendered_sdk_ns);
-    }
+    if (uploaded && record_timing)
+      pipeline_.record_latency(upload_start, upload_end, now_ns(), sdk_ns);
   }
 }
 
@@ -510,10 +644,6 @@ void App::shutdown() {
   if (texture_ != 0) {
     glDeleteTextures(1, &texture_);
     texture_ = 0;
-  }
-  if (distortion_texture_ != 0) {
-    glDeleteTextures(1, &distortion_texture_);
-    distortion_texture_ = 0;
   }
   if (raw_texture_ != 0) {
     glDeleteTextures(1, &raw_texture_);

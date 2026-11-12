@@ -51,19 +51,10 @@ void ErpProjector::rebuild(const ProjectionParams& params) {
   cv::Mat distortion = DistortionMap::erp_stretch(
       params.out_width, params.out_height, params.fov_deg);
   cv::Mat density = DistortionMap::compute(maps_);
-  cv::Mat front, rear, coverage, seam, weight_u8;
-  maps_.front_valid.convertTo(front, CV_8U);
-  maps_.rear_valid.convertTo(rear, CV_8U);
-  cv::Mat zero = cv::Mat::zeros(front.size(), CV_8U);
-  cv::merge(std::vector<cv::Mat>{rear, front, zero}, coverage);
-  maps_.weight.convertTo(weight_u8, CV_8U, 255);
-  cv::cvtColor(weight_u8, seam, cv::COLOR_GRAY2BGR);
   {
     std::lock_guard<std::mutex> lock(distortion_mutex_);
     distortion_ = distortion;
     density_ = density;
-    coverage_ = coverage;
-    seam_ = seam;
   }
   // Precompute the seam blend weights as 3-channel front weights so the
   // per-frame path is just two multiplies and an add.
@@ -116,15 +107,6 @@ void ErpProjector::project(const Frame& in, Frame& out,
   cv::remap(rear_view_, rear_result_, maps_.rear_x, maps_.rear_y,
             cv::INTER_LINEAR, cv::BORDER_CONSTANT, cv::Scalar(0, 0, 0));
 
-  if (overlap_enabled_) {
-    cv::Mat mask, mixed;
-    cv::bitwise_and(maps_.front_valid, maps_.rear_valid, mask);
-    cv::addWeighted(front_result_, 0.5, rear_result_, 0.5, 0, mixed);
-    cv::Mat snapshot = cv::Mat::zeros(mixed.size(), mixed.type());
-    mixed.copyTo(snapshot, mask);
-    std::lock_guard<std::mutex> lock(distortion_mutex_);
-    overlap_ = snapshot;
-  }
   // Feather the seam: weight is 1 near the front lens axis, 0 near the rear.
   // The multiply must run in float — declaring CV_8UC3 would saturate the
   // [0,1] weights to 0/1 and binarize the blend.

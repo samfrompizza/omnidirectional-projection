@@ -29,6 +29,42 @@ cmake --build build -j
 ctest --test-dir build
 ```
 
+For the optional live MediaSDK panorama, provide an unpacked MediaSDK 3.1.5
+directory containing `include/ins_realtime_stitcher.h` and `lib/libMediaSDK.so`:
+
+```bash
+cmake -S . -B build -DOMNI_MEDIA_SDK_ROOT=/path/to/MediaSDK
+cmake --build build -j
+```
+
+The SDK module loads only when stitching is enabled. It uses the vendor's
+private dependencies through a plain-buffer interface, keeping SDK OpenCV
+objects out of the application. Do not add the MediaSDK library directory to
+the application's global `LD_LIBRARY_PATH`. File replay works without MediaSDK.
+
+In the view selector:
+
+- **PnP virtual marker** shows only the selected marker in the tangent camera
+  used by IPPE. Enter a marker ID, or -1 for the first detection. Optional corner
+  numbers and normalized coordinates match the four points passed to PnP with
+  an identity camera matrix. This is a perspective resampling, not a homography
+  that forces the marker into a square. Detection still happens in the ERP.
+- **SDK stitched (live)** displays the actual MediaSDK callback panorama.
+  Stop the source, enable **Enable SDK stitching**, then Start. Default output
+  is 960x480, `DYNAMICSTITCH`, FlowState off. It needs a connected camera and a
+  supported GPU runtime. SDK errors and missing frames are shown explicitly.
+- **Perspective virtual camera** lets you look around the full sphere: drag to
+  change yaw/pitch; use the wheel to change horizontal FOV (5–170 degrees).
+  Its inspection image does not replace the detector's ERP input.
+
+Projection controls have both sliders and numeric inputs. In other views the
+wheel magnifies the displayed image and dragging moves that magnified image;
+use the yaw/pitch/roll controls to orient Dynamic ERP. Image zoom and pan do not
+change the detector input. Reset restores orientation, FOV and display pan.
+
+The view selector contains only Raw, ERP, Dynamic ERP, PnP virtual marker,
+SDK stitched and Perspective virtual camera.
+
 ## Run
 
 ```bash

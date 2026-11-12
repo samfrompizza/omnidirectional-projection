@@ -24,22 +24,23 @@ struct AppConfig {
 
   std::string view = "erp";
   double zoom = 1.0;
+  double virtual_hfov = 90.0;
 };
 
 // Reads and validates a version-2 optical-coordinate profile. Missing optional
 // keys keep defaults.
-bool load_config(const std::string& path, AppConfig& out, std::string& error);
+bool load_config(const std::string &path, AppConfig &out, std::string &error);
 
 // Resolution adaptation is permitted only for explicitly uncalibrated profiles.
-bool resolve_rig(const AppConfig&, int width, int height, LensRig&,
-                 std::string& error);
-void prepare_halves(cv::Mat& frame, bool rotate);
+bool resolve_rig(const AppConfig &, int width, int height, LensRig &,
+                 std::string &error);
+void prepare_halves(cv::Mat &frame, bool rotate);
 
-bool save_config(const std::string& path, const AppConfig& config,
-                 std::string& error);
+bool save_config(const std::string &path, const AppConfig &config,
+                 std::string &error);
 
 // Checks ranges and enumerations. Returns false with a message naming the
 // offending field.
-bool validate_config(const AppConfig& config, std::string& error);
+bool validate_config(const AppConfig &config, std::string &error);
 
 }  // namespace omni

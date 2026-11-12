@@ -32,7 +32,7 @@ class Pipeline {
  public:
   Pipeline() = default;
   ~Pipeline();
-  bool start(const AppConfig&, std::string&);
+  bool start(const AppConfig &, std::string &);
   void stop();
   bool running() const { return running_.load(); }
   PipelineStats stats() const;
@@ -40,17 +40,13 @@ class Pipeline {
     std::lock_guard<std::mutex> l(rig_mutex_);
     return rig_;
   }
-  void set_projection(const ProjectionParams&);
+  void set_projection(const ProjectionParams &);
   ProjectionParams projection() const;
   FrameLease latest();
   void record_latency(int64_t, int64_t, int64_t, int64_t);
-  void enable_overlap(bool enabled) {
-    if (projector_) projector_->enable_overlap(enabled);
-  }
-  cv::Mat distortion() const;
-  cv::Mat diagnostic(int mode) const;
   void set_raw_view_enabled(bool);
-  bool latest_raw(cv::Mat&) const;
+  bool latest_raw(cv::Mat &) const;
+  bool latest_stitched(cv::Mat &, int64_t &, std::string &) const;
   void set_extrinsics(const double[3], const double[3]);
   void set_loop(bool value) {
     loop_ = value;
@@ -64,7 +60,7 @@ class Pipeline {
  private:
   void decode_loop();
   void project_loop();
-  void state(const std::string&);
+  void state(const std::string &);
   bool wait_playback(int64_t pts, uint64_t index);
   AppConfig config_;
   SourceInfo source_info_;

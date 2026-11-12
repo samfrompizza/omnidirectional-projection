@@ -17,11 +17,11 @@ int64_t now_ns() {
 std::atomic<uint64_t> sessions{0};
 }  // namespace
 Pipeline::~Pipeline() { stop(); }
-void Pipeline::state(const std::string& value) {
+void Pipeline::state(const std::string &value) {
   std::lock_guard<std::mutex> l(stats_mutex_);
   counters_.state = value;
 }
-bool Pipeline::start(const AppConfig& c, std::string& error) {
+bool Pipeline::start(const AppConfig &c, std::string &error) {
   stop();
   try {
     if (!validate_config(c, error)) return false;
@@ -88,7 +88,7 @@ bool Pipeline::start(const AppConfig& c, std::string& error) {
     decode_thread_ = std::thread(&Pipeline::decode_loop, this);
     project_thread_ = std::thread(&Pipeline::project_loop, this);
     return true;
-  } catch (const std::exception& e) {
+  } catch (const std::exception &e) {
     error = e.what();
     stop();
     state(error);
@@ -154,7 +154,7 @@ void Pipeline::decode_loop() {
   try {
     FramePool scratch(1, source_info_.width, source_info_.height,
                       PixelFormat::BGR24);
-    Frame& frame = scratch.at(0);
+    Frame &frame = scratch.at(0);
     unsigned failures = 0;
     bool hw_retried = false;
     int64_t check = 0;
@@ -166,7 +166,7 @@ void Pipeline::decode_loop() {
         first_pts_ = INT64_MIN;
       }
       bool cancelled = false;
-      auto output = [&](Frame& f) {
+      auto output = [&](Frame &f) {
         if (!running_) {
           cancelled = true;
           return;
@@ -190,8 +190,8 @@ void Pipeline::decode_loop() {
         }
         if (slot >= 0) {
           FrameLease lease(decoded_pool_, slot);
-          auto& dest = lease.frame();
-          uint8_t* data = dest.data;
+          auto &dest = lease.frame();
+          uint8_t *data = dest.data;
           int stride = dest.stride;
           dest = f;
           dest.data = data;
@@ -298,7 +298,7 @@ void Pipeline::decode_loop() {
       }
       ++cycle_;
     } while (running_);
-  } catch (const std::exception& e) {
+  } catch (const std::exception &e) {
     state(e.what());
   }
   decode_done_ = true;
@@ -350,8 +350,8 @@ void Pipeline::project_loop() {
         continue;
       }
       FrameLease result(projected_pool_, slot);
-      Frame& out = result.frame();
-      const Frame& in = input.frame();
+      Frame &out = result.frame();
+      const Frame &in = input.frame();
       const int64_t start = now_ns();
       projector_->project(in, out, params);
       const int64_t end = now_ns();
@@ -396,7 +396,7 @@ void Pipeline::project_loop() {
         newest_ = std::move(result);
       }
     }
-  } catch (const std::exception& e) {
+  } catch (const std::exception &e) {
     state(e.what());
     running_ = false;
     control_cv_.notify_all();
@@ -408,7 +408,7 @@ FrameLease Pipeline::latest() {
   std::lock_guard<std::mutex> l(queue_mutex_);
   return std::move(newest_);
 }
-void Pipeline::set_projection(const ProjectionParams& p) {
+void Pipeline::set_projection(const ProjectionParams &p) {
   // Output pool dimensions remain stable during a session.
   if (p.out_width != config_.projection.out_width ||
       p.out_height != config_.projection.out_height) {
@@ -442,20 +442,18 @@ void Pipeline::set_extrinsics(const double r[3], const double t[3]) {
   queue_cv_.notify_one();
 }
 void Pipeline::set_raw_view_enabled(bool b) { raw_view_enabled_ = b; }
-bool Pipeline::latest_raw(cv::Mat& out) const {
+bool Pipeline::latest_raw(cv::Mat &out) const {
   std::lock_guard<std::mutex> l(raw_mutex_);
   out = raw_view_;
   return !out.empty();
 }
-cv::Mat Pipeline::distortion() const {
-  return projector_ ? projector_->distortion() : cv::Mat{};
-}
-cv::Mat Pipeline::diagnostic(int mode) const {
-  if (!projector_) return {};
-  if (mode == 0) return projector_->coverage();
-  if (mode == 1) return projector_->seam();
-  if (mode == 3) return projector_->overlap();
-  return projector_->density();
+bool Pipeline::latest_stitched(cv::Mat &out, int64_t &ts,
+                               std::string &error) const {
+  if (auto camera = dynamic_cast<CameraSource *>(source_.get()))
+    return camera->latest_stitched(out, ts, error);
+  out.release();
+  error = "SDK live stitching requires a camera source";
+  return false;
 }
 void Pipeline::record_latency(int64_t a, int64_t b, int64_t c,
                               int64_t ingress) {
@@ -487,7 +485,7 @@ PipelineStats Pipeline::stats() const {
   s.fps = s.decoded / seconds;
   s.processed_fps = s.processed / seconds;
   s.presented_fps = s.presented / seconds;
-  if (auto camera = dynamic_cast<CameraSource*>(source_.get()))
+  if (auto camera = dynamic_cast<CameraSource *>(source_.get()))
     s.dropped_packets = camera->dropped();
   return s;
 }

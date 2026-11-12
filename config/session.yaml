@@ -1,0 +1,67 @@
+schema_version: 2
+coordinates: optical_x_right_y_down_z_forward
+source:
+  type: camera
+  file: ""
+  resolution: 1920x960
+  bitrate: 524288
+  loop: true
+  sdk_stitch: true
+  sdk_width: 960
+  sdk_height: 480
+decode:
+  prefer_hw: true
+  vaapi_device: /dev/dri/renderD128
+lens:
+  front:
+    fx: 305.57749073643902
+    fy: 305.57749073643902
+    cx: 480
+    cy: 480
+    k:
+      - 0
+      - 0
+      - 0
+      - 0
+    fov_deg: 180
+  rear:
+    fx: 305.57749073643902
+    fy: 305.57749073643902
+    cx: 480
+    cy: 480
+    k:
+      - 0
+      - 0
+      - 0
+      - 0
+    fov_deg: 180
+  model: equidistant
+  rotate_halves: true
+  crop_size: 960
+  half_width: 960
+  half_height: 960
+calibration:
+  intrinsics_calibrated: false
+  rotation_calibrated: false
+extrinsics:
+  rotation_deg:
+    - 0
+    - 0
+    - 0
+  translation:
+    - 0
+    - 0
+    - 0
+projection:
+  type: erp
+  yaw: -57.70142216341754
+  pitch: -0.49570808543355482
+  roll: 0
+  fov: 180
+  out_width: 1920
+  out_height: 960
+  seam_feather_deg: 3
+ui:
+  view: sdk_stitched
+  zoom: 1
+  virtual_hfov: 101.5

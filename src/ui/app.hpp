@@ -9,6 +9,7 @@
 #include "app/config.hpp"
 #include "app/pipeline.hpp"
 #include "core/log.hpp"
+#include "detect/aruco.hpp"
 #include "ui/view_panel.hpp"
 
 namespace ui {
@@ -30,23 +31,23 @@ struct ControlState {
   ViewMode mode = ViewMode::Erp;
 };
 
-ControlState read_controls_from(const ProjectionParams& params, ViewMode mode,
+ControlState read_controls_from(const ProjectionParams &params, ViewMode mode,
                                 float zoom);
-void apply_controls_to(const ControlState& state, ProjectionParams& params);
+void apply_controls_to(const ControlState &state, ProjectionParams &params);
+void apply_camera_input(const ViewInput &, ProjectionParams &, double &hfov);
 
 class App {
  public:
-  explicit App(const AppConfig& config);
+  explicit App(const AppConfig &config);
   ~App();
 
-  bool init(std::string& error);
+  bool init(std::string &error);
   void run();
   void shutdown();
 
  private:
-  void upload_texture(const Frame& frame);
-  void upload_distortion(const cv::Mat& heatmap);
-  void upload_raw(const cv::Mat& frame);
+  void upload_texture(const Frame &frame);
+  void upload_raw(const cv::Mat &frame);
   void draw_control_panel();
   void apply_extrinsics();
 
@@ -56,9 +57,6 @@ class App {
   GLuint texture_ = 0;
   int tex_width_ = 0;
   int tex_height_ = 0;
-  GLuint distortion_texture_ = 0;
-  int dist_tex_width_ = 0;
-  int dist_tex_height_ = 0;
   GLuint raw_texture_ = 0;
   int raw_tex_width_ = 0;
   int raw_tex_height_ = 0;
@@ -66,6 +64,12 @@ class App {
   bool running_ = true, initialized_ = false;
   char file_path_[1024] = {}, profile_path_[1024] = "config/session.yaml";
   bool file_source_ = false, detect_enabled_ = false;
+  int marker_id_ = -1;
+  bool marker_corners_ = false;
+  cv::Mat projected_image_;
+  Frame projected_metadata_;
+  std::vector<omni::MarkerDetection> detections_;
+  bool detection_dirty_ = true;
   float marker_side_ = 0.15f;
   std::string notice_, detection_status_;
 

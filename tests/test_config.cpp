@@ -2,13 +2,14 @@
 
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <string>
 
 #include "app/config.hpp"
 
 namespace {
 
-std::string write_temp(const std::string& name, const std::string& body) {
+std::string write_temp(const std::string &name, const std::string &body) {
   const std::string path = "/tmp/" + name;
   std::ofstream out(path);
   out << "schema_version: 2\ncoordinates: optical_x_right_y_down_z_forward\n"
@@ -139,6 +140,34 @@ TEST(Config, DefaultsAreValid) {
   EXPECT_TRUE(omni::validate_config(config, error)) << error;
 }
 
+TEST(Config, InspectionAndSdkSettingsPersistAndRejectInvalidSources) {
+  omni::AppConfig c;
+  c.view = "perspective";
+  c.virtual_hfov = 61;
+  c.source.sdk_stitch = true;
+  c.source.sdk_width = 1280;
+  c.source.sdk_height = 640;
+  std::string error;
+  ASSERT_TRUE(omni::save_config("/tmp/omni_inspection_config.yaml", c, error))
+      << error;
+  omni::AppConfig loaded;
+  ASSERT_TRUE(
+      omni::load_config("/tmp/omni_inspection_config.yaml", loaded, error))
+      << error;
+  EXPECT_EQ(loaded.view, "perspective");
+  EXPECT_DOUBLE_EQ(loaded.virtual_hfov, 61);
+  EXPECT_TRUE(loaded.source.sdk_stitch);
+  EXPECT_EQ(loaded.source.sdk_width, 1280);
+  c.source.file = "raw.mp4";
+  EXPECT_FALSE(omni::validate_config(c, error));
+  c.source.file.clear();
+  c.source.sdk_width = 1279;
+  EXPECT_FALSE(omni::validate_config(c, error));
+  c.source.sdk_width = 1280;
+  c.virtual_hfov = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_FALSE(omni::validate_config(c, error));
+}
+
 TEST(Config, TypeMismatchReportsError) {
   const std::string path = write_temp("omni_bad_type.yaml", R"(
 source:
@@ -159,4 +188,14 @@ projection:
   std::string error;
   EXPECT_FALSE(omni::load_config(path, config, error));
   EXPECT_NE(error.find("projection.type"), std::string::npos);
+}
+
+TEST(Config, RemovedDiagnosticViewsLoadAsErp) {
+  for (const std::string view : {"distortion", "coverage", "seam", "front", "rear", "density", "overlap"}) {
+    auto path = write_temp("omni_removed_view.yaml", "ui: {view: " + view + "}\n");
+    omni::AppConfig config;
+    std::string error;
+    ASSERT_TRUE(omni::load_config(path, config, error)) << error;
+    EXPECT_EQ(config.view, "erp");
+  }
 }

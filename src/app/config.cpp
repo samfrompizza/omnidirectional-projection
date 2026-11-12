@@ -11,10 +11,10 @@
 namespace omni {
 namespace {
 template <class T>
-void read(const YAML::Node& n, const char* key, T& v) {
+void read(const YAML::Node &n, const char *key, T &v) {
   if (n[key]) v = n[key].as<T>();
 }
-void lens_read(const YAML::Node& n, insta360_geometry::LensParams& p) {
+void lens_read(const YAML::Node &n, insta360_geometry::LensParams &p) {
   if (!n) return;
   read(n, "fx", p.fx);
   read(n, "fy", p.fy);
@@ -30,7 +30,7 @@ void lens_read(const YAML::Node& n, insta360_geometry::LensParams& p) {
     std::copy(k.begin(), k.end(), p.k);
   }
 }
-YAML::Node lens_write(const insta360_geometry::LensParams& p) {
+YAML::Node lens_write(const insta360_geometry::LensParams &p) {
   YAML::Node n;
   n["fx"] = p.fx;
   n["fy"] = p.fy;
@@ -40,7 +40,7 @@ YAML::Node lens_write(const insta360_geometry::LensParams& p) {
   n["fov_deg"] = p.theta_max * 360 / kPi;
   return n;
 }
-bool finite_lens(const insta360_geometry::LensParams& p) {
+bool finite_lens(const insta360_geometry::LensParams &p) {
   if (!std::isfinite(p.fx) || !std::isfinite(p.fy) || p.fx <= 0 || p.fy <= 0 ||
       !std::isfinite(p.cx) || !std::isfinite(p.cy) ||
       !std::isfinite(p.theta_max) || p.theta_max <= 0 || p.theta_max >= kPi)
@@ -57,8 +57,8 @@ bool finite_lens(const insta360_geometry::LensParams& p) {
   return true;
 }
 }  // namespace
-bool load_config(const std::string& path, AppConfig& output,
-                 std::string& error) {
+bool load_config(const std::string &path, AppConfig &output,
+                 std::string &error) {
   try {
     auto root = YAML::LoadFile(path);
     AppConfig c;
@@ -85,6 +85,9 @@ bool load_config(const std::string& path, AppConfig& output,
       read(n, "resolution", c.source.resolution);
       read(n, "bitrate", c.source.bitrate);
       read(n, "loop", c.source.loop);
+      read(n, "sdk_stitch", c.source.sdk_stitch);
+      read(n, "sdk_width", c.source.sdk_width);
+      read(n, "sdk_height", c.source.sdk_height);
     }
     if (auto n = root["decode"]) {
       read(n, "prefer_hw", c.prefer_hw);
@@ -134,18 +137,23 @@ bool load_config(const std::string& path, AppConfig& output,
     if (auto n = root["ui"]) {
       read(n, "view", c.view);
       read(n, "zoom", c.zoom);
+      read(n, "virtual_hfov", c.virtual_hfov);
+      // Old profiles remain usable after removing the diagnostic UI views.
+      for (const char* removed : {"distortion", "coverage", "seam", "front",
+                                  "rear", "density", "overlap"})
+        if (c.view == removed) c.view = "erp";
     }
     if (!validate_config(c, error)) return false;
     output = c;
     error.clear();
     return true;
-  } catch (const std::exception& e) {
+  } catch (const std::exception &e) {
     error = "cannot load config " + path + ": " + e.what();
     return false;
   }
 }
-bool save_config(const std::string& path, const AppConfig& c,
-                 std::string& error) {
+bool save_config(const std::string &path, const AppConfig &c,
+                 std::string &error) {
   if (!validate_config(c, error)) return false;
   YAML::Node n;
   n["schema_version"] = 2;
@@ -156,6 +164,9 @@ bool save_config(const std::string& path, const AppConfig& c,
   s["resolution"] = c.source.resolution;
   s["bitrate"] = c.source.bitrate;
   s["loop"] = c.source.loop;
+  s["sdk_stitch"] = c.source.sdk_stitch;
+  s["sdk_width"] = c.source.sdk_width;
+  s["sdk_height"] = c.source.sdk_height;
   n["decode"]["prefer_hw"] = c.prefer_hw;
   n["decode"]["vaapi_device"] = c.vaapi_device;
   auto l = n["lens"];
@@ -183,6 +194,7 @@ bool save_config(const std::string& path, const AppConfig& c,
   pr["seam_feather_deg"] = c.projection.seam_feather_deg;
   n["ui"]["view"] = c.view;
   n["ui"]["zoom"] = c.zoom;
+  n["ui"]["virtual_hfov"] = c.virtual_hfov;
   std::ofstream f(path);
   f << n << "\n";
   if (!f) {
@@ -191,8 +203,8 @@ bool save_config(const std::string& path, const AppConfig& c,
   }
   return true;
 }
-bool validate_config(const AppConfig& c, std::string& error) {
-  auto fail = [&](const std::string& s) {
+bool validate_config(const AppConfig &c, std::string &error) {
+  auto fail = [&](const std::string &s) {
     error = s;
     return false;
   };
@@ -207,7 +219,7 @@ bool validate_config(const AppConfig& c, std::string& error) {
     return fail(
         "lens dimensions/crop_size: cropping is unsupported; crop_size must "
         "equal half_height");
-  const auto& p = c.projection;
+  const auto &p = c.projection;
   if (p.out_width <= 0 || p.out_height <= 0 || p.out_width > 8192 ||
       p.out_height > 8192)
     return fail("projection output dimensions must be in 1..8192");
@@ -219,6 +231,14 @@ bool validate_config(const AppConfig& c, std::string& error) {
   if (p.seam_feather_deg < 0 || p.seam_feather_deg > 45)
     return fail("seam_feather_deg must be in [0,45]");
   if (c.zoom < 1 || c.zoom > 8) return fail("ui.zoom must be in [1,8]");
+  if (!std::isfinite(c.virtual_hfov) || c.virtual_hfov < 5 ||
+      c.virtual_hfov > 170)
+    return fail("ui.virtual_hfov must be in [5,170]");
+  if (c.source.sdk_width < 2 || c.source.sdk_width > 8192 ||
+      c.source.sdk_height < 1 || c.source.sdk_width != 2 * c.source.sdk_height)
+    return fail("SDK output must be 2:1, width in [2,8192]");
+  if (c.source.sdk_stitch && !c.source.file.empty())
+    return fail("SDK live stitching requires a camera source");
   for (double v : c.extrinsics_rotation_deg)
     if (!std::isfinite(v)) return fail("extrinsics rotation must be finite");
   for (double v : c.extrinsics_translation)
@@ -228,14 +248,13 @@ bool validate_config(const AppConfig& c, std::string& error) {
     return fail("source.resolution unsupported");
   if (c.source.bitrate <= 0) return fail("source.bitrate must be positive");
   if (c.view != "raw" && c.view != "erp" && c.view != "dynamic_erp" &&
-      c.view != "distortion" && c.view != "coverage" && c.view != "seam" &&
-      c.view != "front" && c.view != "rear" && c.view != "density" &&
-      c.view != "overlap")
+      c.view != "pnp_marker" &&
+      c.view != "sdk_stitched" && c.view != "perspective")
     return fail("ui.view unsupported");
   return true;
 }
-bool resolve_rig(const AppConfig& c, int width, int height, LensRig& rig,
-                 std::string& error) {
+bool resolve_rig(const AppConfig &c, int width, int height, LensRig &rig,
+                 std::string &error) {
   if (width <= 0 || height <= 0 || width % 2 ||
       (c.rotate_halves && width / 2 != height)) {
     error =
@@ -252,7 +271,7 @@ bool resolve_rig(const AppConfig& c, int width, int height, LensRig& rig,
   }
   double sx = (width / 2.0) / rig.half_width,
          sy = static_cast<double>(height) / rig.half_height;
-  for (auto* l : {&rig.front, &rig.rear}) {
+  for (auto *l : {&rig.front, &rig.rear}) {
     l->fx *= sx;
     l->cx *= sx;
     l->fy *= sy;
@@ -266,7 +285,7 @@ bool resolve_rig(const AppConfig& c, int width, int height, LensRig& rig,
             rig.rear_translation);
   return true;
 }
-void prepare_halves(cv::Mat& frame, bool rotate) {
+void prepare_halves(cv::Mat &frame, bool rotate) {
   if (!rotate) return;
   if (frame.cols != frame.rows * 2)
     throw std::runtime_error("rotation requires square fisheye halves");
