@@ -1,0 +1,45 @@
+schema_version: 2
+coordinates: optical_x_right_y_down_z_forward
+source:
+  sdk_timestamp_scale_ns: 1000000 # Verified ONE RS / CameraSDK 2.1.8: milliseconds.
+  type: camera
+  file: ""
+  resolution: 1920x960
+  bitrate: 524288
+  loop: true
+decode:
+  prefer_hw: true
+  vaapi_device: /dev/dri/renderD128
+lens:
+  model: equidistant
+  half_width: 960
+  half_height: 960
+  crop_size: 960
+  rotate_halves: true
+  front: {fx: 305.577490736439, fy: 305.577490736439, cx: 480, cy: 480, fov_deg: 180, k: [0, 0, 0, 0]}
+  rear: {fx: 305.577490736439, fy: 305.577490736439, cx: 480, cy: 480, fov_deg: 180, k: [0, 0, 0, 0]}
+calibration:
+  intrinsics_calibrated: false
+  rotation_calibrated: false
+extrinsics:
+  rotation_deg: [0, 0, 0] # roll Z, pitch X, yaw Y; correction before ideal Ry(pi)
+  translation: [0, 0, 0] # metadata only, metres
+projection:
+  type: dynamic_erp
+  yaw: 0
+  pitch: 0
+  roll: 0
+  fov: 180
+  out_width: 1920
+  out_height: 960
+  seam_feather_deg: 3
+ui:
+  view: raw
+  zoom: 1
+
+# Hold still for 2 seconds, then rotate about all three axes before textured surroundings.
+stabilization:
+  enabled: true
+  visual_correction: true
+  smoothing_s: 0.5
+  calibrated: false

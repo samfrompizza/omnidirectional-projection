@@ -294,7 +294,12 @@ void App::draw_control_panel() {
       notice_ = error;
   }
   if (ImGui::Button("Save settings/profile")) {
-    if (pipeline_.running()) config_.projection = pipeline_.projection();
+    if (pipeline_.running()) {
+      config_.projection = pipeline_.projection();
+      const auto st = pipeline_.stats().stabilization;
+      if (config_.stabilization.enabled && st.calibration.calibrated)
+        config_.stabilization = st.calibration;
+    }
     config_.source.file =
         file_source_ ? std::string(file_path_) : std::string();
     config_.zoom = zoom_;
@@ -328,6 +333,39 @@ void App::draw_control_panel() {
   }
   const bool mode_changed = (view_panel_.mode() != mode_before);
 
+  ImGui::Separator();
+  ImGui::Text("IMU stabilization");
+  if (!pipeline_.running()) {
+    if (ImGui::Checkbox("Enable IMU stabilization", &config_.stabilization.enabled) && config_.stabilization.enabled) {
+      view_panel_.set_mode(ViewMode::DynamicErp);
+      config_.projection.type = ProjectionType::DynamicErp;
+      config_.view = "dynamic_erp";
+    }
+  } else ImGui::TextUnformatted(config_.stabilization.enabled ? "Enabled (change while stopped)" : "Off (enable while stopped)");
+  if (config_.stabilization.enabled) {
+    float smoothing = config_.stabilization.smoothing_s;
+    bool options_changed = slider_number("Smoothing seconds", &smoothing, .05f, 3.f, "%.2f s");
+    options_changed |= ImGui::Checkbox("Correct from background", &config_.stabilization.visual_correction);
+    config_.stabilization.smoothing_s = smoothing;
+    if (options_changed && pipeline_.running())
+      pipeline_.set_stabilization_options(config_.stabilization.visual_correction, smoothing);
+    const auto st = pipeline_.stats().stabilization;
+    ImGui::TextWrapped("%s", pipeline_.running() ? st.state.c_str() : "Start camera; first hold still, then rotate about three axes.");
+    if (pipeline_.running()) {
+      ImGui::Text("IMU %.0f Hz / age %.1f ms", st.imu_hz, st.age_ms);
+      ImGui::Text("Background %zu / error %.2f deg", st.visual_inliers, st.visual_error_deg);
+      ImGui::Text("Estimator %.1f ms / gaps %zu", st.processing_ms, st.gaps);
+      if (st.calibration.calibrated)
+        ImGui::Text("Video-IMU offset %.1f ms", st.calibration.time_offset_ns * 1e-6);
+      if (ImGui::Button("Recalibrate IMU")) {
+        config_.stabilization.calibrated = false;
+        pipeline_.recalibrate_stabilization();
+      }
+    }
+    if (file_source_) ImGui::TextWrapped("Requires live CameraSDK IMU; ordinary videos have no sensor stream.");
+    if (view_panel_.mode() != ViewMode::DynamicErp)
+      ImGui::TextWrapped("Select Dynamic ERP to view compensation. SDK panorama is independent.");
+  }
   ImGui::Separator();
   ImGui::Text("Projection");
   ControlState state = read_controls_from(
@@ -499,9 +537,7 @@ void App::run() {
         const auto &f = projected_metadata_;
         insta360_geometry::EquirectangularCamera camera(
             f.width, f.height, f.view_fov,
-            f.dynamic_projection
-                ? omni::view_rotation(f.view_yaw, f.view_pitch, f.view_roll)
-                : Eigen::Matrix3d::Identity());
+            f.camera_from_view);
         int64_t time = 0;
         detections_ =
             omni::detect_markers(projected_image_, camera,
@@ -551,9 +587,7 @@ void App::run() {
           const auto &f = projected_metadata_;
           insta360_geometry::EquirectangularCamera camera(
               f.width, f.height, f.view_fov,
-              f.dynamic_projection
-                  ? omni::view_rotation(f.view_yaw, f.view_pitch, f.view_roll)
-                  : Eigen::Matrix3d::Identity());
+              f.camera_from_view);
           if (mode == ViewMode::Perspective)
             derived = omni::render_perspective(
                 projected_image_, camera, params.yaw_deg, params.pitch_deg,

@@ -34,6 +34,20 @@ bool same_rig(const LensRig& a, const LensRig& b) {
 
 }  // namespace
 
+cv::Mat ErpProjector::distortion() const {
+  ProjectionParams params;
+  { std::lock_guard<std::mutex> lock(distortion_mutex_);
+    if (diagnostic_maps_.weight.empty()) return {};
+    params = diagnostic_params_;
+  }
+  return DistortionMap::erp_stretch(params.out_width, params.out_height, params.fov_deg);
+}
+cv::Mat ErpProjector::density() const {
+  ProjectionMaps maps;
+  { std::lock_guard<std::mutex> lock(distortion_mutex_); maps = diagnostic_maps_; }
+  return maps.weight.empty() ? cv::Mat{} : DistortionMap::compute(maps);
+}
+
 void ErpProjector::set_rig(const LensRig& rig) {
   if (rig_set_ && same_rig(rig_, rig)) {
     return;
@@ -46,15 +60,10 @@ void ErpProjector::set_rig(const LensRig& rig) {
 void ErpProjector::rebuild(const ProjectionParams& params) {
   const auto start = std::chrono::steady_clock::now();
   maps_ = MapBuilder::build(params, rig_);
-  // Build snapshots outside the publication lock: the UI only waits for a
-  // header swap.
-  cv::Mat distortion = DistortionMap::erp_stretch(
-      params.out_width, params.out_height, params.fov_deg);
-  cv::Mat density = DistortionMap::compute(maps_);
   {
     std::lock_guard<std::mutex> lock(distortion_mutex_);
-    distortion_ = distortion;
-    density_ = density;
+    diagnostic_params_ = params;
+    diagnostic_maps_ = maps_;
   }
   // Precompute the seam blend weights as 3-channel front weights so the
   // per-frame path is just two multiplies and an add.

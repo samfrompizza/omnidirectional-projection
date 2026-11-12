@@ -121,3 +121,23 @@ TEST(MapBuilder, FovClampsVerticalBand) {
   EXPECT_GT(cv::norm(a.front_x.row(0), b.front_x.row(0), cv::NORM_INF), 1e-3);
   EXPECT_GT(cv::norm(a.front_y.row(0), b.front_y.row(0), cv::NORM_INF), 1e-3);
 }
+
+
+TEST(MapBuilder, MatrixOverrideMatchesEulerGeometryAndInvalidatesCache) {
+  omni::ProjectionParams a;
+  a.out_width = 96; a.out_height = 48;
+  a.type = omni::ProjectionType::DynamicErp;
+  a.yaw_deg = 20; a.pitch_deg = 10; a.roll_deg = 30;
+  auto b = a;
+  b.rotation_override = true;
+  b.camera_from_view = omni::view_rotation(20, 10, 30);
+  b.yaw_deg = b.pitch_deg = b.roll_deg = 0;
+  const auto x = omni::MapBuilder::build(a, {});
+  const auto y = omni::MapBuilder::build(b, {});
+  EXPECT_NEAR(cv::norm(x.front_x, y.front_x, cv::NORM_INF), 0, 1e-5);
+  EXPECT_NEAR(cv::norm(x.rear_y, y.rear_y, cv::NORM_INF), 0, 1e-5);
+  EXPECT_NEAR(cv::norm(x.weight, y.weight, cv::NORM_INF), 0, 1e-6);
+  auto changed = b;
+  changed.camera_from_view = omni::view_rotation(21, 10, 30);
+  EXPECT_FALSE(omni::MapBuilder::same_params(b, changed));
+}

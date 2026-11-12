@@ -1,6 +1,7 @@
 #pragma once
 #include <opencv2/core.hpp>
 #include <string>
+#include "geometry/coordinates.hpp"
 
 #include "geometry/lens_params.hpp"
 namespace omni {
@@ -10,7 +11,15 @@ struct ProjectionParams {
   double yaw_deg = 0, pitch_deg = 0, roll_deg = 0, fov_deg = 180;
   int out_width = 1920, out_height = 960;
   double seam_feather_deg = 3;
+  bool rotation_override = false;
+  Eigen::Matrix3d camera_from_view = Eigen::Matrix3d::Identity();
 };
+inline Eigen::Matrix3d projection_rotation(const ProjectionParams &p) {
+  if (p.rotation_override) return p.camera_from_view;
+  return p.type == ProjectionType::DynamicErp
+      ? view_rotation(p.yaw_deg, p.pitch_deg, p.roll_deg)
+      : Eigen::Matrix3d::Identity();
+}
 struct LensRig {
   insta360_geometry::LensParams front{960.0 / 3.141592653589793,
                                       960.0 / 3.141592653589793, 480, 480};

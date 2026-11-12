@@ -29,7 +29,9 @@ bool Pipeline::start(const AppConfig &c, std::string &error) {
     source_ = c.source.file.empty()
                   ? std::unique_ptr<IFrameSource>(new CameraSource)
                   : std::unique_ptr<IFrameSource>(new FileSource);
-    if (!source_->start(c.source)) {
+    SourceConfig source_config = c.source;
+    source_config.enable_imu = c.stabilization.enabled;
+    if (!source_->start(source_config)) {
       error = source_->info().reason;
       state(error);
       source_.reset();
@@ -59,6 +61,8 @@ bool Pipeline::start(const AppConfig &c, std::string &error) {
     {
       std::lock_guard<std::mutex> l(params_mutex_);
       params_ = c.projection;
+      stabilization_config_ = c.stabilization;
+      recalibrate_ = false;
     }
     {
       std::lock_guard<std::mutex> l(stats_mutex_);
@@ -306,6 +310,7 @@ void Pipeline::decode_loop() {
 }
 void Pipeline::project_loop() {
   try {
+    Stabilizer stabilizer(config_.stabilization);
     FrameLease input;
     uint64_t rendered_version = UINT64_MAX;
     while (running_) {
@@ -332,9 +337,11 @@ void Pipeline::project_loop() {
         if (!input) continue;
       }
 
-      if (rig_dirty_.exchange(false)) {
+      LensRig frame_rig;
+      {
         std::lock_guard<std::mutex> l(rig_mutex_);
-        projector_->set_rig(rig_);
+        frame_rig = rig_;
+        if (rig_dirty_.exchange(false)) projector_->set_rig(frame_rig);
       }
       ProjectionParams params;
       uint64_t version;
@@ -353,6 +360,30 @@ void Pipeline::project_loop() {
       Frame &out = result.frame();
       const Frame &in = input.frame();
       const int64_t start = now_ns();
+      if (config_.stabilization.enabled) {
+        StabilizationConfig options;
+        { std::lock_guard<std::mutex> l(params_mutex_); options = stabilization_config_; }
+        if (recalibrate_.exchange(false)) {
+          options.calibrated = false; options.acceleration_scale = 0;
+          options.camera_from_imu = Eigen::Quaterniond::Identity();
+          options.gyro_bias.setZero(); options.time_offset_ns = 0;
+          stabilizer.reset(options);
+        }
+        stabilizer.set_options(options.visual_correction, options.smoothing_s);
+        ImuSample sample;
+        while (source_->pollImu(sample)) stabilizer.ingest(sample);
+        ExposureSample exposure;
+        while (source_->pollExposure(exposure)) {} // Reserved for verified exposure-centre alignment.
+        const cv::Mat raw(in.height, in.width, CV_8UC3, in.data, in.stride);
+        const auto rotation = stabilizer.process(in.capture_ts_ns, in.camera_time_valid, raw, frame_rig,
+            view_rotation(params.yaw_deg, params.pitch_deg, params.roll_deg));
+        if (params.type == ProjectionType::DynamicErp) {
+          params.rotation_override = true;
+          params.camera_from_view = rotation;
+        }
+        std::lock_guard<std::mutex> l(stats_mutex_);
+        counters_.stabilization = stabilizer.status();
+      }
       projector_->project(in, out, params);
       const int64_t end = now_ns();
       out.reprojected = !fresh;
@@ -362,6 +393,12 @@ void Pipeline::project_loop() {
       out.seq = in.seq;
       out.pts_ns = in.pts_ns;
       out.capture_ts_ns = in.capture_ts_ns;
+      out.camera_time_valid = in.camera_time_valid;
+      out.camera_from_view = projection_rotation(params);
+      out.stabilized = params.rotation_override && stabilizer.status().active;
+      out.visual_rotation_valid = out.stabilized && stabilizer.status().visual_valid;
+      out.raw_rotation_deg = stabilizer.status().raw_rotation_deg;
+      out.residual_rotation_deg = stabilizer.status().residual_rotation_deg;
       out.sdk_callback_timestamp = in.sdk_callback_timestamp;
       out.params_version = version;
       rendered_version = version;
@@ -441,6 +478,13 @@ void Pipeline::set_extrinsics(const double r[3], const double t[3]) {
   rig_dirty_ = true;
   queue_cv_.notify_one();
 }
+void Pipeline::set_stabilization_options(bool visual, double seconds) {
+  if (!std::isfinite(seconds) || seconds < .05 || seconds > 3) return;
+  std::lock_guard<std::mutex> l(params_mutex_);
+  stabilization_config_.visual_correction = visual;
+  stabilization_config_.smoothing_s = seconds;
+}
+void Pipeline::recalibrate_stabilization() { recalibrate_ = true; }
 void Pipeline::set_raw_view_enabled(bool b) { raw_view_enabled_ = b; }
 bool Pipeline::latest_raw(cv::Mat &out) const {
   std::lock_guard<std::mutex> l(raw_mutex_);

@@ -15,10 +15,19 @@ ProjectionMaps MapBuilder::build(const ProjectionParams& p,
     a->create(p.out_height, p.out_width, CV_32F);
   m.front_valid = cv::Mat::zeros(p.out_height, p.out_width, CV_8U);
   m.rear_valid = m.front_valid.clone();
-  const Eigen::Matrix3d rot =
-      p.type == ProjectionType::DynamicErp
-          ? view_rotation(p.yaw_deg, p.pitch_deg, p.roll_deg)
-          : Eigen::Matrix3d::Identity();
+  const Eigen::Matrix3d rot = projection_rotation(p);
+  // Rays depend on output geometry, not the per-frame attitude.
+  thread_local cv::Mat rays;
+  thread_local double ray_fov = 0;
+  if (rays.cols != p.out_width || rays.rows != p.out_height || ray_fov != p.fov_deg) {
+    rays.create(p.out_height, p.out_width, CV_64FC3);
+    for (int y = 0; y < p.out_height; ++y)
+      for (int x = 0; x < p.out_width; ++x) {
+        const auto r = erp_ray(x, y, p.out_width, p.out_height, p.fov_deg);
+        rays.at<cv::Vec3d>(y, x) = {r.x(), r.y(), r.z()};
+      }
+    ray_fov = p.fov_deg;
+  }
   const Eigen::Matrix3d rear = rear_to_front(rig.rear_rotation_deg).transpose();
   insta360_geometry::PolynomialModel poly;
   insta360_geometry::EquidistantModel eq;
@@ -33,10 +42,12 @@ ProjectionMaps MapBuilder::build(const ProjectionParams& p,
   };
   const double e =
       std::sin(std::clamp(p.seam_feather_deg, 0.0, 45.0) * kPi / 180);
-  for (int y = 0; y < p.out_height; ++y)
+  const cv::Mat &cached_rays = rays;
+  cv::parallel_for_(cv::Range(0, p.out_height), [&](const cv::Range &rows) {
+  for (int y = rows.start; y < rows.end; ++y)
     for (int x = 0; x < p.out_width; ++x) {
-      Eigen::Vector3d ray =
-          rot * erp_ray(x, y, p.out_width, p.out_height, p.fov_deg);
+      const auto r0 = cached_rays.at<cv::Vec3d>(y, x);
+      Eigen::Vector3d ray = rot * Eigen::Vector3d(r0[0], r0[1], r0[2]);
       auto f = model.rayToPixel(ray, rig.front),
            r = model.rayToPixel(rear * ray, rig.rear);
       bool vf = valid(f), vr = valid(r);
@@ -53,11 +64,14 @@ ProjectionMaps MapBuilder::build(const ProjectionParams& p,
       if (!vf) w = 0;
       m.weight.at<float>(y, x) = w;
     }
+  });
   return m;
 }
 bool MapBuilder::same_params(const ProjectionParams& a,
                              const ProjectionParams& b) {
-  return a.type == b.type && a.yaw_deg == b.yaw_deg &&
+  return a.rotation_override == b.rotation_override &&
+         (!a.rotation_override || (a.camera_from_view.array() == b.camera_from_view.array()).all()) &&
+         a.type == b.type && a.yaw_deg == b.yaw_deg &&
          a.pitch_deg == b.pitch_deg && a.roll_deg == b.roll_deg &&
          a.fov_deg == b.fov_deg && a.out_width == b.out_width &&
          a.out_height == b.out_height &&

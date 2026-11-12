@@ -14,6 +14,7 @@
 #include "decode/decoder.hpp"
 #include "project/erp_projector.hpp"
 #include "source/frame_source.hpp"
+#include "stabilization/stabilizer.hpp"
 namespace omni {
 struct PipelineStats {
   int64_t decode_p50_ns = 0, decode_p95_ns = 0, project_p50_ns = 0,
@@ -26,6 +27,7 @@ struct PipelineStats {
   uint64_t decoded = 0, processed = 0, presented = 0, cycle = 0;
   double fps = 0, processed_fps = 0, presented_fps = 0;
   bool hardware_decoder = false;
+  StabilizationStatus stabilization;
   std::string state;
 };
 class Pipeline {
@@ -47,6 +49,8 @@ class Pipeline {
   void set_raw_view_enabled(bool);
   bool latest_raw(cv::Mat &) const;
   bool latest_stitched(cv::Mat &, int64_t &, std::string &) const;
+  void set_stabilization_options(bool visual, double smoothing_s);
+  void recalibrate_stabilization();
   void set_extrinsics(const double[3], const double[3]);
   void set_loop(bool value) {
     loop_ = value;
@@ -75,6 +79,8 @@ class Pipeline {
   uint64_t session_ = 0;
   mutable std::mutex params_mutex_;
   ProjectionParams params_;
+  StabilizationConfig stabilization_config_;
+  std::atomic<bool> recalibrate_{false};
   mutable std::mutex stats_mutex_;
   PipelineStats counters_;
   StageTimer decode_timer_, project_timer_, total_timer_, upload_timer_,

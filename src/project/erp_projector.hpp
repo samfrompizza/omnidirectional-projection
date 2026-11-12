@@ -16,15 +16,8 @@ class ErpProjector : public IProjector {
   void set_rig(const LensRig& rig) override;
   void project(const Frame& in, Frame& out,
                const ProjectionParams& params) override;
-  cv::Mat distortion() const override {
-    std::lock_guard<std::mutex> lock(distortion_mutex_);
-    return distortion_;
-  }
-
-  cv::Mat density() const {
-    std::lock_guard<std::mutex> l(distortion_mutex_);
-    return density_;
-  }
+  cv::Mat distortion() const override;
+  cv::Mat density() const;
   int64_t last_rebuild_ns() const { return last_rebuild_ns_; }
   size_t map_rebuilds() const { return map_rebuilds_; }
 
@@ -34,7 +27,8 @@ class ErpProjector : public IProjector {
   LensRig rig_;
   ProjectionParams cached_params_;
   ProjectionMaps maps_;
-  cv::Mat distortion_, density_;
+  ProjectionParams diagnostic_params_;
+  ProjectionMaps diagnostic_maps_;
   int64_t last_rebuild_ns_ = 0;
   cv::Mat front_view_;
   cv::Mat rear_view_;

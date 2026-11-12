@@ -67,6 +67,11 @@ SDK stitched and Perspective virtual camera.
 
 ## Run
 
+Live IMU stabilization of Dynamic ERP is available as an opt-in prototype.
+It combines x-io Fusion with local background rotation correction and preserves
+ArUco range/bearing in the physical camera frame. Start with the calibration and
+hardware-check instructions in [docs/IMU_STABILIZATION.md](docs/IMU_STABILIZATION.md).
+
 ```bash
 # Live camera stream (default when config has an empty source.file):
 ./build/omnidirectional_projection --config config/default.yaml
