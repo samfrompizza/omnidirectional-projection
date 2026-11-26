@@ -10,7 +10,7 @@ Launch with `./build/omnidirectional_projection --config config/imu.example.yaml
 for a separate example profile, or enable the option in the existing profile.
 
 1. Stop the source and select the live camera.
-2. Enable **Enable IMU stabilization**. This selects **Dynamic ERP**.
+2. Enable **Enable IMU stabilization**. This selects **Dynamic ERP (manual / IMU)**.
 3. Start. Hold the camera still for at least two seconds.
 4. When prompted, rotate it around all three axes, varying the speed. Keep
    textured stationary surroundings visible to both lenses. Pure rotation is
@@ -165,3 +165,5 @@ ASan/UBSan and LeakSanitizer cover the stabilization and software decoder paths.
 The hardware decoder test passes its functional assertions but LeakSanitizer
 reports 2136 bytes allocated inside the external Radeon VAAPI/AMDGPU drivers;
 that driver leak is not treated as a passing leak check.
+
+The separate **Dynamic ERP (ArUco)** view performs target-driven reorientation and cannot be combined with IMU stabilization. Use the manual / IMU view for compensation.

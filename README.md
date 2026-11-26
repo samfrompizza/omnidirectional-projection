@@ -62,8 +62,8 @@ wheel magnifies the displayed image and dragging moves that magnified image;
 use the yaw/pitch/roll controls to orient Dynamic ERP. Image zoom and pan do not
 change the detector input. Reset restores orientation, FOV and display pan.
 
-The view selector contains only Raw, ERP, Dynamic ERP, PnP virtual marker,
-SDK stitched and Perspective virtual camera.
+The view selector contains Raw, ERP, Dynamic ERP (manual / IMU),
+Dynamic ERP (ArUco), PnP virtual marker, SDK stitched and Perspective virtual camera.
 
 ## Run
 
@@ -143,3 +143,5 @@ Profiles now use schema version 2: **X right, Y down, Z forward**, referenced to
 Replace example paths and measurements before running. Relative paths resolve from the manifest directory. GUI file playback loops by default and supports pause, step and reprojection while paused. Headless experiments default to one finite pass and export per-frame results, a summary table and selected illustrations. Repeated passes are reported separately.
 
 The historical November 1 design/implementation documents are retained as history; the project guide describes the current behavior.
+
+Automatic **Dynamic ERP (ArUco)** centers the previously detected target on the next processed ERP frame, with ID locking and single-lens seam protection where coverage permits. It is separate from IMU stabilization. See [setup, behavior and limitations](docs/DYNAMIC_ERP.md).
