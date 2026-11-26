@@ -22,6 +22,8 @@ endforeach()
 
 omni_add_test(test_stabilization)
 target_link_libraries(test_stabilization PRIVATE omni_app)
+omni_add_test(test_dynamic_erp)
+target_link_libraries(test_dynamic_erp PRIVATE omni_app)
 
 add_executable(test_file_source test_file_source.cpp)
 target_link_libraries(test_file_source PRIVATE omni_source GTest::gtest GTest::gtest_main)

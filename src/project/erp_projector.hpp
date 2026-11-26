@@ -20,6 +20,7 @@ class ErpProjector : public IProjector {
   cv::Mat density() const;
   int64_t last_rebuild_ns() const { return last_rebuild_ns_; }
   size_t map_rebuilds() const { return map_rebuilds_; }
+  int protected_lens() const { return maps_.protected_lens; }
 
  private:
   void rebuild(const ProjectionParams& params);

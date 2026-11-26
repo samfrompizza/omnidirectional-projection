@@ -17,6 +17,7 @@ struct ProjectionMaps {
   cv::Mat weight;  // 1.0 = front lens, 0.0 = rear lens
   int out_width = 0;
   int out_height = 0;
+  int protected_lens = -1;
 };
 
 class MapBuilder {

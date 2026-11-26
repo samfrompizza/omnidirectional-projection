@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <opencv2/aruco.hpp>
 
 #include "core/log.hpp"
 #include "decode/ffmpeg_decoder.hpp"
@@ -62,6 +63,8 @@ bool Pipeline::start(const AppConfig &c, std::string &error) {
       std::lock_guard<std::mutex> l(params_mutex_);
       params_ = c.projection;
       stabilization_config_ = c.stabilization;
+      dynamic_erp_config_ = c.dynamic_erp;
+      tracking_reset_ = 0;
       recalibrate_ = false;
     }
     {
@@ -75,6 +78,8 @@ bool Pipeline::start(const AppConfig &c, std::string &error) {
       render_timer_.reset();
       rebuild_timer_.reset();
       queue_timer_.reset();
+      detect_timer_.reset();
+      tracking_timer_.reset();
     }
     {
       std::lock_guard<std::mutex> l(raw_mutex_);
@@ -311,6 +316,11 @@ void Pipeline::decode_loop() {
 void Pipeline::project_loop() {
   try {
     Stabilizer stabilizer(config_.stabilization);
+    DynamicErpTracker tracker;
+    bool was_tracking = false;
+    uint64_t tracker_cycle = UINT64_MAX, applied_reset = UINT64_MAX;
+    ProjectionParams tracker_seed;
+    ProjectionParams rendered_tracking_params;
     FrameLease input;
     uint64_t rendered_version = UINT64_MAX;
     while (running_) {
@@ -338,17 +348,23 @@ void Pipeline::project_loop() {
       }
 
       LensRig frame_rig;
+      bool rig_changed;
       {
         std::lock_guard<std::mutex> l(rig_mutex_);
         frame_rig = rig_;
-        if (rig_dirty_.exchange(false)) projector_->set_rig(frame_rig);
+        rig_changed = rig_dirty_.exchange(false);
+        if (rig_changed) projector_->set_rig(frame_rig);
       }
       ProjectionParams params;
       uint64_t version;
+      uint64_t tracking_reset;
+      DynamicErpConfig tracking_options;
       {
         std::lock_guard<std::mutex> l(params_mutex_);
         params = params_;
         version = params_version_;
+        tracking_options = dynamic_erp_config_;
+        tracking_reset = tracking_reset_;
       }
       int slot = projected_pool_->acquire();
       if (slot < 0) {
@@ -360,6 +376,30 @@ void Pipeline::project_loop() {
       Frame &out = result.frame();
       const Frame &in = input.frame();
       const int64_t start = now_ns();
+      const bool tracking = params.type == ProjectionType::DynamicErpAruco;
+      int64_t tracking_ns = 0;
+      if (tracking) {
+        const auto begin = now_ns();
+        const bool reset = !was_tracking || tracker_cycle != in.cycle || rig_changed ||
+            applied_reset != tracking_reset ||
+            tracker_seed.yaw_deg != params.yaw_deg ||
+            tracker_seed.pitch_deg != params.pitch_deg ||
+            tracker_seed.roll_deg != params.roll_deg;
+        if (reset) {
+          tracker.reset(params, tracking_options);
+        }
+        tracker_seed = params;
+        tracker_cycle = in.cycle;
+        applied_reset = tracking_reset;
+        params = tracker.projection(params);
+        if (!fresh && !reset) {
+          params.camera_from_view = rendered_tracking_params.camera_from_view;
+          params.protection = rendered_tracking_params.protection;
+        }
+        rendered_tracking_params = params;
+        tracking_ns = now_ns() - begin;
+      }
+      was_tracking = tracking;
       if (config_.stabilization.enabled) {
         StabilizationConfig options;
         { std::lock_guard<std::mutex> l(params_mutex_); options = stabilization_config_; }
@@ -385,6 +425,29 @@ void Pipeline::project_loop() {
         counters_.stabilization = stabilizer.status();
       }
       projector_->project(in, out, params);
+      out.dynamic_erp.reset();
+      if (tracking) {
+        auto analysis = std::make_shared<DynamicErpFrame>();
+        const auto detection_start = now_ns();
+        insta360_geometry::EquirectangularCamera camera(
+            out.width, out.height, params.fov_deg, projection_rotation(params));
+        int64_t detector_ns = 0;
+        analysis->detections = detect_markers(
+            cv::Mat(out.height, out.width, CV_8UC3, out.data, out.stride),
+            camera, cv::aruco::DICT_6X6_250, tracking_options.side_m, detector_ns);
+        analysis->detect_ns = now_ns() - detection_start;
+        const auto tracking_start = now_ns();
+        analysis->selected_lens = projector_->protected_lens();
+        analysis->protection_requested = params.protection.radius_rad > 0;
+        if (fresh) {
+          tracker.set_selected_lens(analysis->selected_lens);
+          tracker.observe(analysis->detections, camera);
+        }
+        analysis->target_id = tracker.target_id();
+        analysis->state = tracker.state();
+        analysis->tracking_ns = tracking_ns + now_ns() - tracking_start;
+        out.dynamic_erp = std::move(analysis);
+      }
       const int64_t end = now_ns();
       out.reprojected = !fresh;
       out.session = in.session;
@@ -395,7 +458,7 @@ void Pipeline::project_loop() {
       out.capture_ts_ns = in.capture_ts_ns;
       out.camera_time_valid = in.camera_time_valid;
       out.camera_from_view = projection_rotation(params);
-      out.stabilized = params.rotation_override && stabilizer.status().active;
+      out.stabilized = !tracking && params.rotation_override && stabilizer.status().active;
       out.visual_rotation_valid = out.stabilized && stabilizer.status().visual_valid;
       out.raw_rotation_deg = stabilizer.status().raw_rotation_deg;
       out.residual_rotation_deg = stabilizer.status().residual_rotation_deg;
@@ -408,7 +471,7 @@ void Pipeline::project_loop() {
       out.view_pitch = params.pitch_deg;
       out.view_roll = params.roll_deg;
       out.view_fov = params.fov_deg;
-      out.dynamic_projection = params.type == ProjectionType::DynamicErp;
+      out.dynamic_projection = params.type != ProjectionType::Erp;
       std::copy(in.stage_ts_ns, in.stage_ts_ns + kStageCount, out.stage_ts_ns);
       out.stage_ts_ns[kStageProject] = end;
       if (raw_view_enabled_) {
@@ -420,6 +483,10 @@ void Pipeline::project_loop() {
         std::lock_guard<std::mutex> l(stats_mutex_);
         ++counters_.processed;
         project_timer_.add(end - start);
+        if (out.dynamic_erp) {
+          detect_timer_.add(out.dynamic_erp->detect_ns);
+          tracking_timer_.add(out.dynamic_erp->tracking_ns);
+        }
         if (fresh) queue_timer_.add(start - in.stage_ts_ns[kStageDecode]);
         if (projector_->last_rebuild_ns() > 0)
           rebuild_timer_.add(projector_->last_rebuild_ns());
@@ -446,6 +513,10 @@ FrameLease Pipeline::latest() {
   return std::move(newest_);
 }
 void Pipeline::set_projection(const ProjectionParams &p) {
+  if (p.type == ProjectionType::DynamicErpAruco && config_.stabilization.enabled) {
+    state("Dynamic ERP (ArUco) cannot be combined with IMU stabilization");
+    return;
+  }
   // Output pool dimensions remain stable during a session.
   if (p.out_width != config_.projection.out_width ||
       p.out_height != config_.projection.out_height) {
@@ -460,6 +531,7 @@ void Pipeline::set_projection(const ProjectionParams &p) {
     return;
   std::lock_guard<std::mutex> l(params_mutex_);
   if (MapBuilder::same_params(params_, p)) return;
+  if (params_.type != p.type) ++tracking_reset_;
   params_ = p;
   ++params_version_;
   queue_cv_.notify_one();
@@ -476,6 +548,10 @@ void Pipeline::set_extrinsics(const double r[3], const double t[3]) {
     rig_.rotation_calibrated = false;
   }
   rig_dirty_ = true;
+  {
+    std::lock_guard<std::mutex> l(params_mutex_);
+    ++tracking_reset_;
+  }
   queue_cv_.notify_one();
 }
 void Pipeline::set_stabilization_options(bool visual, double seconds) {
@@ -485,6 +561,27 @@ void Pipeline::set_stabilization_options(bool visual, double seconds) {
   stabilization_config_.smoothing_s = seconds;
 }
 void Pipeline::recalibrate_stabilization() { recalibrate_ = true; }
+void Pipeline::set_dynamic_erp_options(const DynamicErpConfig &options) {
+  if (options.target_id < -1 || options.target_id >= 250 ||
+      !std::isfinite(options.side_m) || options.side_m <= 0) return;
+  {
+    std::lock_guard<std::mutex> l(params_mutex_);
+    if (dynamic_erp_config_.target_id == options.target_id &&
+        dynamic_erp_config_.side_m == options.side_m) return;
+    if (dynamic_erp_config_.target_id != options.target_id) ++tracking_reset_;
+    dynamic_erp_config_ = options;
+    ++params_version_;
+  }
+  queue_cv_.notify_one();
+}
+void Pipeline::reset_dynamic_erp_target() {
+  {
+    std::lock_guard<std::mutex> l(params_mutex_);
+    ++tracking_reset_;
+    ++params_version_;
+  }
+  queue_cv_.notify_one();
+}
 void Pipeline::set_raw_view_enabled(bool b) { raw_view_enabled_ = b; }
 bool Pipeline::latest_raw(cv::Mat &out) const {
   std::lock_guard<std::mutex> l(raw_mutex_);
@@ -525,6 +622,10 @@ PipelineStats Pipeline::stats() const {
   s.rebuild_p95_ns = rebuild_timer_.percentile(.95);
   s.queue_p50_ns = queue_timer_.percentile(.5);
   s.queue_p95_ns = queue_timer_.percentile(.95);
+  s.detect_p50_ns = detect_timer_.percentile(.5);
+  s.detect_p95_ns = detect_timer_.percentile(.95);
+  s.tracking_p50_ns = tracking_timer_.percentile(.5);
+  s.tracking_p95_ns = tracking_timer_.percentile(.95);
   double seconds = std::max(.001, (now_ns() - start_ns_) * 1e-9);
   s.fps = s.decoded / seconds;
   s.processed_fps = s.processed / seconds;

@@ -128,6 +128,7 @@ target_link_libraries(omni_stabilization PUBLIC omni_geometry omni_fusion omni_o
 execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} OUTPUT_VARIABLE OMNI_GIT_REV OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 add_library(omni_app STATIC
   src/detect/aruco.cpp
+  src/detect/dynamic_erp.cpp
   src/app/experiment.cpp
   src/app/video_file.cpp
   src/calibration/calibration.cpp

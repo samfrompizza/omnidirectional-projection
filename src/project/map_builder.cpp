@@ -6,6 +6,53 @@
 #include "geometry/equidistant_model.hpp"
 #include "geometry/polynomial_model.hpp"
 namespace omni {
+namespace {
+// Certify the entire spherical cap, including parts outside a cropped ERP.
+// Fisheye projection is smooth and invertible below theta_max. Coordinate
+// extrema occur on the cap boundary. A conservative angular Lipschitz bound
+// covers the gaps between boundary samples, in addition to the pixel reserve.
+double cap_margin(const TargetProtection &cap, const LensRig &rig, int lens,
+                  const insta360_geometry::FisheyeModel &model) {
+  const auto &p = lens == 0 ? rig.front : rig.rear;
+  const Eigen::Matrix3d local = lens == 0 ? Eigen::Matrix3d::Identity()
+      : rear_to_front(rig.rear_rotation_deg).transpose().eval();
+  const Eigen::Vector3d center = local * cap.direction;
+  const double theta = std::acos(std::clamp(center.z(), -1., 1.));
+  const double limit = theta + cap.radius_rad;
+  if (limit >= kPi || limit > p.theta_max) return -1;
+  double polynomial_bound = 1, derivative_bound = 1, power = limit * limit;
+  for (int i = 0; i < 4; ++i) {
+    const double coefficient = rig.model == "polynomial" ? std::abs(p.k[i]) : 0;
+    polynomial_bound += coefficient * power;
+    derivative_bound += (2 * i + 3) * coefficient * power;
+    power *= limit * limit;
+  }
+  const double tangential = limit < 1e-8 ? 1 : limit / std::sin(limit);
+  const double lipschitz = std::max(p.fx, p.fy) *
+      std::max(derivative_bound, polynomial_bound * tangential);
+  constexpr int samples = 128;
+  const double reserve = 1 + lipschitz * std::sin(cap.radius_rad) * kPi / samples;
+  auto inside = [&](const Eigen::Vector3d &r, double margin) {
+    auto q = model.rayToPixel(r, p);
+    return q && std::isfinite(q->x) && std::isfinite(q->y) &&
+        q->x >= margin && q->y >= margin &&
+        q->x <= rig.half_width - 1 - margin &&
+        q->y <= rig.half_height - 1 - margin;
+  };
+  if (!inside(center, 1)) return -1;
+  const Eigen::Vector3d reference = std::abs(center.y()) < .9
+      ? Eigen::Vector3d::UnitY() : Eigen::Vector3d::UnitX();
+  const Eigen::Vector3d right = reference.cross(center).normalized();
+  const Eigen::Vector3d down = center.cross(right);
+  for (int i = 0; i < samples; ++i) {
+    const double a = 2 * kPi * i / samples;
+    const Eigen::Vector3d r = std::cos(cap.radius_rad) * center +
+        std::sin(cap.radius_rad) * (std::cos(a) * right + std::sin(a) * down);
+    if (!inside(r, reserve)) return -1;
+  }
+  return p.theta_max - limit;
+}
+}  // namespace
 ProjectionMaps MapBuilder::build(const ProjectionParams& p,
                                  const LensRig& rig) {
   ProjectionMaps m;
@@ -35,6 +82,17 @@ ProjectionMaps MapBuilder::build(const ProjectionParams& p,
       rig.model == "polynomial"
           ? static_cast<const insta360_geometry::FisheyeModel&>(poly)
           : eq;
+  const auto &cap = p.protection;
+  if (p.type == ProjectionType::DynamicErpAruco &&
+      std::isfinite(cap.radius_rad) && cap.radius_rad > 0 && cap.radius_rad < kPi &&
+      cap.direction.allFinite() && std::abs(cap.direction.norm() - 1) < 1e-8) {
+    const double front_margin = cap_margin(cap, rig, 0, model);
+    const double rear_margin = cap_margin(cap, rig, 1, model);
+    if (cap.preferred_lens == 0 && front_margin >= 0) m.protected_lens = 0;
+    else if (cap.preferred_lens == 1 && rear_margin >= 0) m.protected_lens = 1;
+    else if (front_margin >= 0 || rear_margin >= 0)
+      m.protected_lens = front_margin >= rear_margin ? 0 : 1;
+  }
   auto valid = [&](const std::optional<cv::Point2d>& q) {
     return q && std::isfinite(q->x) && std::isfinite(q->y) && q->x >= 0 &&
            q->y >= 0 && q->x <= rig.half_width - 1 &&
@@ -42,6 +100,9 @@ ProjectionMaps MapBuilder::build(const ProjectionParams& p,
   };
   const double e =
       std::sin(std::clamp(p.seam_feather_deg, 0.0, 45.0) * kPi / 180);
+  const double cap_cos = std::cos(cap.radius_rad);
+  const double outer_radius = std::min(kPi, cap.radius_rad + 2 * kPi / 180);
+  const double outer_cos = std::cos(outer_radius);
   const cv::Mat &cached_rays = rays;
   cv::parallel_for_(cv::Range(0, p.out_height), [&](const cv::Range &rows) {
   for (int y = rows.start; y < rows.end; ++y)
@@ -62,6 +123,19 @@ ProjectionMaps MapBuilder::build(const ProjectionParams& p,
       w = w * w * (3 - 2 * w);
       if (vf && !vr) w = 1;
       if (!vf) w = 0;
+      if (m.protected_lens >= 0 && (m.protected_lens == 0 ? vf : vr)) {
+        const double desired = m.protected_lens == 0 ? 1. : 0.;
+        if (w != desired) {
+          const double dot = std::clamp(ray.dot(cap.direction), -1., 1.);
+          if (dot >= cap_cos) w = desired;
+          else if (dot > outer_cos) {
+            const double alpha = std::clamp(
+                (cap.radius_rad + 2 * kPi / 180 - std::acos(dot)) / (2 * kPi / 180), 0., 1.);
+            const double smooth = alpha * alpha * (3 - 2 * alpha);
+            w = (1 - smooth) * w + smooth * desired;
+          }
+        }
+      }
       m.weight.at<float>(y, x) = w;
     }
   });
@@ -70,6 +144,9 @@ ProjectionMaps MapBuilder::build(const ProjectionParams& p,
 bool MapBuilder::same_params(const ProjectionParams& a,
                              const ProjectionParams& b) {
   return a.rotation_override == b.rotation_override &&
+         a.protection.radius_rad == b.protection.radius_rad &&
+         a.protection.preferred_lens == b.protection.preferred_lens &&
+         (a.protection.direction.array() == b.protection.direction.array()).all() &&
          (!a.rotation_override || (a.camera_from_view.array() == b.camera_from_view.array()).all()) &&
          a.type == b.type && a.yaw_deg == b.yaw_deg &&
          a.pitch_deg == b.pitch_deg && a.roll_deg == b.roll_deg &&

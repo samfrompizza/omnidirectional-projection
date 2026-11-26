@@ -3,8 +3,10 @@
 #include <cstdint>
 #include <Eigen/Geometry>
 #include <vector>
+#include <memory>
 
 namespace omni {
+struct DynamicErpFrame;
 
 enum class PixelFormat { BGR24, NV12 };
 
@@ -29,6 +31,7 @@ struct Frame {
   int64_t pts_ns = 0, decode_ns = 0, prepare_ns = 0;
   double view_yaw = 0, view_pitch = 0, view_roll = 0, view_fov = 180;
   bool dynamic_projection = false, reprojected = false;
+  std::shared_ptr<const DynamicErpFrame> dynamic_erp;
 };
 
 enum Stage {

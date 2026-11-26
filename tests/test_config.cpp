@@ -221,3 +221,41 @@ TEST(Config, RemovedDiagnosticViewsLoadAsErp) {
     EXPECT_EQ(config.view, "erp");
   }
 }
+
+TEST(Config, AutomaticErpRoundTripsAndRejectsConflictingOrInvalidOptions) {
+  omni::AppConfig c, restored;
+  std::string error;
+  c.projection.type = omni::ProjectionType::DynamicErpAruco;
+  c.view = "dynamic_erp_aruco";
+  c.dynamic_erp = {17,.23};
+  c.projection.yaw_deg = 35;
+  c.projection.pitch_deg = -12;
+  c.projection.roll_deg = 8;
+  ASSERT_TRUE(omni::save_config("/tmp/omni_dynamic_erp.yaml",c,error)) << error;
+  ASSERT_TRUE(omni::load_config("/tmp/omni_dynamic_erp.yaml",restored,error)) << error;
+  EXPECT_EQ(restored.projection.type,omni::ProjectionType::DynamicErpAruco);
+  EXPECT_EQ(restored.view,"dynamic_erp_aruco");
+  EXPECT_EQ(restored.dynamic_erp.target_id,17);
+  EXPECT_DOUBLE_EQ(restored.dynamic_erp.side_m,.23);
+  EXPECT_DOUBLE_EQ(restored.projection.yaw_deg,35);
+  EXPECT_DOUBLE_EQ(restored.projection.pitch_deg,-12);
+  EXPECT_DOUBLE_EQ(restored.projection.roll_deg,8);
+  c.stabilization.enabled = true;
+  EXPECT_FALSE(omni::validate_config(c,error));
+  EXPECT_NE(error.find("cannot be combined"),std::string::npos);
+  c.stabilization.enabled = false;
+  for (int id : {-2,250}) {
+    c.dynamic_erp.target_id = id;
+    EXPECT_FALSE(omni::validate_config(c,error));
+  }
+  c.dynamic_erp.target_id = -1;
+  for (double side : {0.,-1.,std::numeric_limits<double>::quiet_NaN()}) {
+    c.dynamic_erp.side_m = side;
+    EXPECT_FALSE(omni::validate_config(c,error));
+  }
+  auto path = write_temp("omni_auto_defaults.yaml",
+      "projection: {type: dynamic_erp_aruco}\nui: {view: dynamic_erp_aruco}\n");
+  ASSERT_TRUE(omni::load_config(path,restored,error)) << error;
+  EXPECT_EQ(restored.dynamic_erp.target_id,-1);
+  EXPECT_DOUBLE_EQ(restored.dynamic_erp.side_m,.15);
+}

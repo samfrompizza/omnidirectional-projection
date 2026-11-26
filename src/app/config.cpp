@@ -123,10 +123,11 @@ bool load_config(const std::string &path, AppConfig &output,
     if (auto n = root["projection"]) {
       std::string type = "erp";
       read(n, "type", type);
-      if (type != "erp" && type != "dynamic_erp")
-        throw std::runtime_error("projection.type must be erp or dynamic_erp");
+      if (type != "erp" && type != "dynamic_erp" && type != "dynamic_erp_aruco")
+        throw std::runtime_error("projection.type must be erp, dynamic_erp or dynamic_erp_aruco");
       c.projection.type =
-          type == "erp" ? ProjectionType::Erp : ProjectionType::DynamicErp;
+          type == "erp" ? ProjectionType::Erp : type == "dynamic_erp"
+              ? ProjectionType::DynamicErp : ProjectionType::DynamicErpAruco;
       read(n, "yaw", c.projection.yaw_deg);
       read(n, "pitch", c.projection.pitch_deg);
       read(n, "roll", c.projection.roll_deg);
@@ -134,6 +135,10 @@ bool load_config(const std::string &path, AppConfig &output,
       read(n, "out_width", c.projection.out_width);
       read(n, "out_height", c.projection.out_height);
       read(n, "seam_feather_deg", c.projection.seam_feather_deg);
+    }
+    if (auto n = root["dynamic_erp"]) {
+      read(n, "target_id", c.dynamic_erp.target_id);
+      read(n, "side_m", c.dynamic_erp.side_m);
     }
     if (auto n = root["stabilization"]) {
       auto &s = c.stabilization;
@@ -205,7 +210,8 @@ bool save_config(const std::string &path, const AppConfig &c,
   n["extrinsics"]["translation"] = std::vector<double>(
       c.extrinsics_translation, c.extrinsics_translation + 3);
   auto pr = n["projection"];
-  pr["type"] = c.projection.type == ProjectionType::Erp ? "erp" : "dynamic_erp";
+  pr["type"] = c.projection.type == ProjectionType::Erp ? "erp" :
+      c.projection.type == ProjectionType::DynamicErp ? "dynamic_erp" : "dynamic_erp_aruco";
   pr["yaw"] = c.projection.yaw_deg;
   pr["pitch"] = c.projection.pitch_deg;
   pr["roll"] = c.projection.roll_deg;
@@ -213,6 +219,8 @@ bool save_config(const std::string &path, const AppConfig &c,
   pr["out_width"] = c.projection.out_width;
   pr["out_height"] = c.projection.out_height;
   pr["seam_feather_deg"] = c.projection.seam_feather_deg;
+  n["dynamic_erp"]["target_id"] = c.dynamic_erp.target_id;
+  n["dynamic_erp"]["side_m"] = c.dynamic_erp.side_m;
   auto st = n["stabilization"];
   const auto &sc = c.stabilization;
   st["enabled"] = sc.enabled;
@@ -251,6 +259,13 @@ bool validate_config(const AppConfig &c, std::string &error) {
         "lens dimensions/crop_size: cropping is unsupported; crop_size must "
         "equal half_height");
   const auto &st = c.stabilization;
+  if (c.dynamic_erp.target_id < -1 || c.dynamic_erp.target_id >= 250)
+    return fail("dynamic_erp.target_id must be -1 or in 0..249 (DICT_6X6_250)");
+  if (!std::isfinite(c.dynamic_erp.side_m) || c.dynamic_erp.side_m <= 0)
+    return fail("dynamic_erp.side_m must be finite and positive");
+  if (st.enabled && (c.projection.type == ProjectionType::DynamicErpAruco ||
+                     c.view == "dynamic_erp_aruco"))
+    return fail("Dynamic ERP (ArUco) cannot be combined with IMU stabilization");
   if (!std::isfinite(st.smoothing_s) || st.smoothing_s < .05 || st.smoothing_s > 3)
     return fail("stabilization.smoothing_s must be in [0.05,3]");
   if (!std::isfinite(st.acceleration_scale) || st.acceleration_scale < 0 || st.acceleration_scale > 20 ||
@@ -294,6 +309,7 @@ bool validate_config(const AppConfig &c, std::string &error) {
     return fail("source.sdk_timestamp_scale_ns must be 1, 1000 or 1000000");
   if (c.source.bitrate <= 0) return fail("source.bitrate must be positive");
   if (c.view != "raw" && c.view != "erp" && c.view != "dynamic_erp" &&
+      c.view != "dynamic_erp_aruco" &&
       c.view != "pnp_marker" &&
       c.view != "sdk_stitched" && c.view != "perspective")
     return fail("ui.view unsupported");

@@ -3,6 +3,7 @@
 #include <string>
 
 #include "project/projection_params.hpp"
+#include "detect/dynamic_erp.hpp"
 #include "source/frame_source.hpp"
 
 namespace omni {
@@ -22,6 +23,7 @@ struct AppConfig {
 
   ProjectionParams projection;
   StabilizationConfig stabilization;
+  DynamicErpConfig dynamic_erp;
 
   std::string view = "erp";
   double zoom = 1.0;
