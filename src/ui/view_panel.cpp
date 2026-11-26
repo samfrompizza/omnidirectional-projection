@@ -19,7 +19,9 @@ const char *view_mode_name(ViewMode mode) {
     case ViewMode::Erp:
       return "ERP";
     case ViewMode::DynamicErp:
-      return "Dynamic ERP";
+      return "Dynamic ERP (manual / IMU)";
+    case ViewMode::DynamicErpAruco:
+      return "Dynamic ERP (ArUco)";
   }
   return "ERP";
 }

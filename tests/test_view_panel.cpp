@@ -17,5 +17,5 @@ TEST(ViewPanel, SetModeRoundTrips) {
 
 TEST(ViewPanel, ModeCountMatchesEnum) {
   EXPECT_EQ(ui::kViewModeCount,
-            static_cast<int>(ui::ViewMode::Perspective) + 1);
+            static_cast<int>(ui::ViewMode::DynamicErpAruco) + 1);
 }

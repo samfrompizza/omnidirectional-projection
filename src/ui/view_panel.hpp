@@ -5,9 +5,10 @@
 
 namespace ui {
 
-enum class ViewMode { Raw = 0, Erp, DynamicErp, PnpMarker, SdkStitched, Perspective };
+enum class ViewMode { Raw = 0, Erp, DynamicErp, PnpMarker, SdkStitched, Perspective,
+                      DynamicErpAruco };
 
-constexpr int kViewModeCount = 6;
+constexpr int kViewModeCount = 7;
 
 // Fixed width of the control panel docked on the left; the view window starts
 // immediately to its right.

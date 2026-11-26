@@ -46,7 +46,8 @@ bool slider_number(const char *label, float *value, float low, float high,
   return changed;
 }
 constexpr const char *view_keys[] = {
-    "raw", "erp", "dynamic_erp", "pnp_marker", "sdk_stitched", "perspective"};
+    "raw", "erp", "dynamic_erp", "pnp_marker", "sdk_stitched", "perspective",
+    "dynamic_erp_aruco"};
 static_assert(sizeof(view_keys) / sizeof(*view_keys) == kViewModeCount);
 }  // namespace
 
@@ -79,10 +80,13 @@ void apply_controls_to(const ControlState &state, ProjectionParams &params) {
   params.pitch_deg = state.pitch_deg;
   params.roll_deg = state.roll_deg;
   params.fov_deg = state.fov_deg;
-  if (state.mode == ViewMode::DynamicErp) {
+  if (state.mode == ViewMode::DynamicErpAruco) {
+    params.type = ProjectionType::DynamicErpAruco;
+  } else if (state.mode == ViewMode::DynamicErp) {
     params.type = ProjectionType::DynamicErp;
   } else if (state.mode == ViewMode::Erp ||
-             state.mode == ViewMode::Perspective) {
+             state.mode == ViewMode::Perspective ||
+             params.type == ProjectionType::DynamicErpAruco) {
     params.type = ProjectionType::Erp;
     if (state.mode == ViewMode::Perspective) params.fov_deg = 180;
   }
@@ -254,12 +258,16 @@ void App::draw_control_panel() {
       pipeline_.stop();
     } else {
       projected_image_.release();
+      projected_metadata_ = {};
       detections_.clear();
       std::string error;
       if (file_source_) config_.source.sdk_stitch = false;
       notice_.clear();
       config_.source.file =
           file_source_ ? std::string(file_path_) : std::string();
+      apply_controls_to(read_controls_from(config_.projection, view_panel_.mode(), zoom_),
+                        config_.projection);
+      config_.view = view_keys[static_cast<int>(view_panel_.mode())];
       if (file_source_ && config_.source.file.empty()) {
         notice_ = "Enter a video file path";
       } else if (!pipeline_.start(config_, error)) {
@@ -326,8 +334,10 @@ void App::draw_control_panel() {
   if (ImGui::BeginCombo("##view mode", view_mode_name(view_panel_.mode()))) {
     for (int i = 0; i < kViewModeCount; ++i) {
       const auto mode = static_cast<ViewMode>(i);
+      ImGui::BeginDisabled(mode == ViewMode::DynamicErpAruco && config_.stabilization.enabled);
       if (ImGui::Selectable(view_mode_name(mode), selected_mode == i))
         view_panel_.set_mode(mode);
+      ImGui::EndDisabled();
     }
     ImGui::EndCombo();
   }
@@ -336,11 +346,13 @@ void App::draw_control_panel() {
   ImGui::Separator();
   ImGui::Text("IMU stabilization");
   if (!pipeline_.running()) {
+    ImGui::BeginDisabled(view_panel_.mode() == ViewMode::DynamicErpAruco);
     if (ImGui::Checkbox("Enable IMU stabilization", &config_.stabilization.enabled) && config_.stabilization.enabled) {
       view_panel_.set_mode(ViewMode::DynamicErp);
       config_.projection.type = ProjectionType::DynamicErp;
       config_.view = "dynamic_erp";
     }
+    ImGui::EndDisabled();
   } else ImGui::TextUnformatted(config_.stabilization.enabled ? "Enabled (change while stopped)" : "Off (enable while stopped)");
   if (config_.stabilization.enabled) {
     float smoothing = config_.stabilization.smoothing_s;
@@ -374,9 +386,12 @@ void App::draw_control_panel() {
   const bool perspective = view_panel_.mode() == ViewMode::Perspective;
   if (perspective) state.fov_deg = config_.virtual_hfov;
   bool changed = false;
+  const bool automatic = view_panel_.mode() == ViewMode::DynamicErpAruco;
+  ImGui::BeginDisabled(automatic && pipeline_.running());
   changed |= slider_number("yaw", &state.yaw_deg, -180, 180, "%.1f deg");
   changed |= slider_number("pitch", &state.pitch_deg, -90, 90, "%.1f deg");
   changed |= slider_number("roll", &state.roll_deg, -180, 180, "%.1f deg");
+  ImGui::EndDisabled();
   changed |= slider_number(perspective ? "Horizontal FOV" : "ERP vertical FOV",
                            &state.fov_deg, perspective ? 5 : 10,
                            perspective ? 170 : 180, "%.1f deg");
@@ -392,6 +407,7 @@ void App::draw_control_panel() {
         pipeline_.running() ? pipeline_.projection() : config_.projection;
     apply_controls_to(state, params);
     config_.projection = params;
+    config_.view = view_keys[static_cast<int>(view_panel_.mode())];
     if (pipeline_.running()) pipeline_.set_projection(params);
   }
   if (ImGui::Button("Reset")) {
@@ -404,6 +420,7 @@ void App::draw_control_panel() {
     reset.fov_deg = 180;
     config_.projection = reset;
     if (pipeline_.running()) pipeline_.set_projection(reset);
+    if (automatic && pipeline_.running()) pipeline_.reset_dynamic_erp_target();
   }
 
   ImGui::Separator();
@@ -444,6 +461,26 @@ void App::draw_control_panel() {
   }
   if (ImGui::Checkbox("ArUco overlay (6x6_250)", &detect_enabled_))
     detection_dirty_ = true;
+  if (automatic) {
+    ImGui::TextUnformatted("Target ID (-1 = largest, then lock)");
+    if (ImGui::InputInt("##tracking id", &config_.dynamic_erp.target_id)) {
+      config_.dynamic_erp.target_id = std::clamp(config_.dynamic_erp.target_id, -1, 249);
+      if (pipeline_.running()) pipeline_.set_dynamic_erp_options(config_.dynamic_erp);
+    }
+    if (ImGui::Button("Reset target") && pipeline_.running())
+      pipeline_.reset_dynamic_erp_target();
+    ImGui::TextWrapped("Angles set the initial view while stopped. Detection stays on without overlay.");
+    const auto analysis = projected_metadata_.dynamic_erp;
+    if (analysis && pipeline_.running()) {
+      ImGui::Text("%s / target ID %d", analysis->state.c_str(), analysis->target_id);
+      ImGui::Text("Protected lens: %s", analysis->selected_lens == 0 ? "front" :
+                  analysis->selected_lens == 1 ? "rear" : "none");
+      if (analysis->protection_requested && analysis->selected_lens < 0)
+        ImGui::TextWrapped("Seam unavoidable: no lens covers the entire target region.");
+      else if (!analysis->protection_requested)
+        ImGui::TextUnformatted("Seam protection: waiting for observation");
+    }
+  }
   if (view_panel_.mode() == ViewMode::PnpMarker) {
     ImGui::TextUnformatted("Marker ID (-1 = first)");
     ImGui::SetNextItemWidth(150);
@@ -466,8 +503,15 @@ void App::draw_control_panel() {
   }
   ImGui::TextUnformatted("Measured marker side (m)");
   ImGui::SetNextItemWidth(150);
-  if (ImGui::InputFloat("##marker side", &marker_side_, 0.01f, 0.1f, "%.4f"))
-    detection_dirty_ = true;
+  if (automatic) {
+    double side = config_.dynamic_erp.side_m;
+    if (ImGui::InputDouble("##tracking side", &side, .01, .1, "%.4f") &&
+        std::isfinite(side) && side > 0) {
+      config_.dynamic_erp.side_m = side;
+      if (pipeline_.running()) pipeline_.set_dynamic_erp_options(config_.dynamic_erp);
+    }
+  } else if (ImGui::InputFloat("##marker side", &marker_side_, 0.01f, 0.1f, "%.4f"))
+      detection_dirty_ = true;
   if (!detection_status_.empty())
     ImGui::TextWrapped("%s", detection_status_.c_str());
   draw_stats(pipeline_.stats());
@@ -509,6 +553,8 @@ void App::run() {
       derived.release();
       derived_dirty = true;
       detection_dirty_ = true;
+      detections_.clear();
+      detection_status_.clear();
       last_mode = mode;
     }
     pipeline_.set_raw_view_enabled(mode == ViewMode::Raw);
@@ -530,7 +576,19 @@ void App::run() {
       upload_end = now_ns();
       uploaded = true;
     }
-    const bool need_detection = detect_enabled_ || mode == ViewMode::PnpMarker;
+    const bool automatic = mode == ViewMode::DynamicErpAruco;
+    if (automatic && detection_dirty_) {
+      const auto &analysis = projected_metadata_.dynamic_erp;
+      detections_ = analysis ? analysis->detections : std::vector<omni::MarkerDetection>{};
+      detection_status_ = analysis ? analysis->state + ", IDs " +
+          std::to_string(analysis->detections.size()) : "Waiting for automatic ERP frame";
+      for (const auto &d : detections_)
+        detection_status_ +=
+            " | " + std::to_string(d.id) + ": " +
+            (d.pose_valid ? std::to_string(d.distance_m) + " m" : d.reason);
+      detection_dirty_ = false;
+    }
+    const bool need_detection = !automatic && (detect_enabled_ || mode == ViewMode::PnpMarker);
     if (!projected_image_.empty() && need_detection && detection_dirty_) {
       detections_.clear();
       if (std::isfinite(marker_side_) && marker_side_ > 0) {
@@ -627,7 +685,8 @@ void App::run() {
                    cv::Scalar(0, 255, 0), 2);
     }
     const bool uses_raw_texture =
-        mode != ViewMode::Erp && mode != ViewMode::DynamicErp;
+        mode != ViewMode::Erp && mode != ViewMode::DynamicErp &&
+        mode != ViewMode::DynamicErpAruco;
     if (uses_raw_texture || (detect_enabled_ && !raw.empty())) {
       upload_raw(raw);
       display_texture = raw_texture_;

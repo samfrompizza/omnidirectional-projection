@@ -41,6 +41,22 @@ TEST(AppControls, ApplyControlsWritesProjection) {
   EXPECT_DOUBLE_EQ(params.fov_deg, 120.0);
 }
 
+TEST(AppControls, AutomaticErpSelectsAndExitsWithoutChangingManualMode) {
+  ProjectionParams params;
+  ui::ControlState state;
+  state.mode = ui::ViewMode::DynamicErpAruco;
+  ui::apply_controls_to(state, params);
+  EXPECT_EQ(params.type, ProjectionType::DynamicErpAruco);
+  for (auto mode : {ui::ViewMode::Raw, ui::ViewMode::PnpMarker,
+                    ui::ViewMode::SdkStitched, ui::ViewMode::Perspective,
+                    ui::ViewMode::Erp}) {
+    params.type = ProjectionType::DynamicErpAruco;
+    state.mode = mode;
+    ui::apply_controls_to(state, params);
+    EXPECT_EQ(params.type, ProjectionType::Erp);
+  }
+}
+
 TEST(AppControls, DynamicErpModeSelectsDynamicType) {
   ProjectionParams params;
   ui::ControlState state;
