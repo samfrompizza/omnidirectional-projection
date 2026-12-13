@@ -1,33 +1,47 @@
 # Omnidirectional Projection
 
-Standalone C++ application that reads the live dual-fisheye stream from an
-Insta360 camera and renders it in a chosen projection with interactive
-control. Replaces the ROS2 stack for the latency-critical part of the
-pipeline.
+A C++17 application for experimenting with panoramic vision on Insta360 dual-fisheye video. It takes a live camera stream or a recording, builds equirectangular and virtual perspective views, and detects ArUco markers with range and bearing estimates.
 
-## Requirements
+- **Camera geometry.** Equidistant or calibrated fisheye models, spherical reprojection, interactive Dynamic ERP and virtual-camera views.
+- **Marker perception.** ArUco detection with a tangent-camera PnP view for inspecting the pose-estimation inputs.
+- **Video and timing.** FFmpeg replay, optional VAAPI decoding and per-stage timing for projection and processing.
 
-- Ubuntu 22.04, g++ 11, CMake 3.22
-- OpenCV 4.5, Eigen 3.4, yaml-cpp 0.7, GLEW 2.2, GLFW 3.3
-- FFmpeg development libraries (libavcodec, libavformat, libavutil, libswscale)
-- libva (VAAPI) for hardware decoding
-- Insta360 CameraSDK 2.1.8 (vendored in `3rdparty/insta360_sdk`)
+## Replay without the camera SDK
 
-Install the missing system packages:
+On Ubuntu 22.04, install GCC, CMake 3.22 or newer, and the system libraries:
 
-```bash
-sudo apt install -y libglfw3-dev libglew-dev libopencv-dev libeigen3-dev \
-  libyaml-cpp-dev libavcodec-dev libavformat-dev libavutil-dev \
-  libswscale-dev libva-dev
+```sh
+sudo apt install build-essential cmake pkg-config libglfw3-dev libglew-dev \
+  libopencv-dev libeigen3-dev libyaml-cpp-dev libavcodec-dev \
+  libavformat-dev libavutil-dev libswscale-dev libva-dev
 ```
 
-## Build
+From the repository root, build, run the tests and open a dual-fisheye recording:
 
-```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Release
+```sh
+cmake -S . -B build-replay -DOMNI_WITH_CAMERA=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-replay -j
+ctest --test-dir build-replay --output-on-failure
+./build-replay/omnidirectional_projection --config config/default.yaml --source /path/to/video.mp4
+```
+
+## Live camera build
+
+The live backend uses Insta360 CameraSDK 2.1.8. CMake expects the SDK headers and library under `3rdparty/insta360_sdk`. Follow the [camera setup](#camera-setup) below before starting a live stream.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMNI_WITH_CAMERA=ON
 cmake --build build -j
-ctest --test-dir build
+ctest --test-dir build --output-on-failure
 ```
+
+## Technical notes
+
+- [Projection and calibration guide](docs/PROJECT_GUIDE.md)
+- [ArUco-driven Dynamic ERP](docs/DYNAMIC_ERP.md)
+- [Calibration capture workflow](docs/CALIBRATION_CAPTURE.md)
+
+## Live stitching and view modes
 
 For the optional live MediaSDK panorama, provide an unpacked MediaSDK 3.1.5
 directory containing `include/ins_realtime_stitcher.h` and `lib/libMediaSDK.so`:
@@ -87,11 +101,7 @@ video file. The source is otherwise taken from `source.file` in the config.
 ## Camera setup
 
 The camera must have a micro-SD card inserted, be in dual-lens mode, and have
-its USB mode set to Android. A udev rule must create `/dev/insta`:
-
-```
-SUBSYSTEM=="usb", ATTR{idVendor}=="2e1a", MODE="0777", SYMLINK+="insta"
-```
+its USB mode set to Android. Configure the local udev rule for USB vendor ID `2e1a` to create `/dev/insta` and grant access to the user running the application.
 
 The Insta360 SDK library is not on the default linker path; run with it
 explicitly when using the camera source:
@@ -113,35 +123,3 @@ Supported live resolutions (all 30 FPS): `3840x1920`, `2560x1280`,
 - [ ] Select 3840x1920, the Stats panel shows growth in `project` and `total`.
 - [ ] Disconnect the camera mid-run, a banner appears and the application
       stays alive.
-
-## Layout
-
-```
-src/core/      Frame, FramePool, RingBuffer, StageTimer, logging
-src/geometry/  fisheye and equirectangular camera models
-src/source/    IFrameSource: camera (SDK) and file (FFmpeg)
-src/decode/    IDecoder: VAAPI with software fallback
-src/project/   map builder, distortion map, CPU ERP projector
-src/app/       config, pipeline, main
-src/ui/        GLFW + ImGui application
-```
-
-## Optical-coordinate research workflow (2026-11-05)
-
-Profiles now use schema version 2: **X right, Y down, Z forward**, referenced to the front lens. Legacy geometric profiles are rejected rather than silently reinterpreted. The default profile is explicitly uncalibrated.
-
-- [Capture instructions (Russian)](docs/CALIBRATION_CAPTURE.md): chessboard printing, both lenses, validation recordings and ArUco series.
-- [Project guide (Russian)](docs/PROJECT_GUIDE.md): geometry, implementation, terminology, profile migration and command reference.
-- [Calibration manifest](config/calibration.example.yaml).
-- [Paired experiment manifest](config/experiment.example.yaml).
-
-```bash
-./build/omnidirectional_projection --calibrate config/calibration.example.yaml
-./build/omnidirectional_projection --experiment config/experiment.example.yaml
-```
-
-Replace example paths and measurements before running. Relative paths resolve from the manifest directory. GUI file playback loops by default and supports pause, step and reprojection while paused. Headless experiments default to one finite pass and export per-frame results, a summary table and selected illustrations. Repeated passes are reported separately.
-
-The historical November 1 design/implementation documents are retained as history; the project guide describes the current behavior.
-
-Automatic **Dynamic ERP (ArUco)** centers the previously detected target on the next processed ERP frame, with ID locking and single-lens seam protection where coverage permits. It is separate from IMU stabilization. See [setup, behavior and limitations](docs/DYNAMIC_ERP.md).
